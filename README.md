@@ -57,6 +57,24 @@ written to the conversation, the session log, or a plugin log.
 - **Text-to-image**: on the **Automation** tab turn on **Let the model draw
   images**, then the agent may call `trae_draw_image`.
 
+## First install: zero setup
+
+The bundle activates and finds your machine's existing Trae sign-in by itself —
+no rescan, no button press. The credential file it reads is
+`$DSH_HOME/.trae-auth.cn.json` (created automatically on the first
+authorization); if you were already using another connector, its accounts are
+read from the same file.
+
+What a fresh install looks like:
+
+- the account table lists every CN account the machine holds, each with its
+  credit balance and today's check-in state,
+- the model picker offers 8 curated models (a directory refresh widens the
+  list to everything the account serves),
+- the account pool, automatic check-in and text-to-image are all **off**:
+  every one of them changes who is billed or spends credit, so each is an
+  explicit switch.
+
 ## How it works
 
 ```text
@@ -70,11 +88,14 @@ DSH agent
 The directory (`/api/ide/v1/get_detail_param`) is read across every SOLO function
 group, because a model is only callable through the function that lists it. The
 rows are then filtered by the row's own signals (`usage`, `config_source`, a
-readable display name) so the IDE's helper configs and the account's custom
-endpoint models do not reach the picker.
+readable display name) and deduplicated by display name, so the IDE's helper
+configs, the account's custom endpoint models, and the same model listed under
+several config ids (`-auto` / `-Official` / advisor re-routings) do not reach
+the picker — what remains matches the Trae IDE's own list.
 
 Usage and check-in use the CN pay endpoints on `api.trae.cn`; text-to-image uses
-`tool_text_to_image` and `get_resource_url` on the chat gateway.
+`tool_text_to_image` and `get_resource_url` on the chat gateway. Token counts
+per turn come from Trae's own `token_usage` stream frame — exact, not estimated.
 
 ## What it touches
 
@@ -82,9 +103,17 @@ Usage and check-in use the CN pay endpoints on `api.trae.cn`; text-to-image uses
 |---|---|
 | `$DSH_HOME/.trae-auth.cn.json` | The CN credential file. One credential merged per authorization; other accounts preserved byte for byte. |
 | `$DSH_HOME/.trae-prefs.cn.json` | The plugin's own preferences: enabled models, pool policy, opt-in flags. Holds no token. |
+| `$DSH_HOME/.trae-stats.cn.json` | Per-account token totals (lifetime and per-day), recorded from the provider's own usage frames. Holds no token. |
 | Backup | `*.before-auth-<timestamp>-<random>` beside the credential file, before every write. |
 | Trae desktop app | Read for its device identity only. Never modified, never signed out. |
 | Existing accounts | Never removed. An expired token is refreshed in place when it can be. |
+
+## Compatibility
+
+Declared in `engines.dsh` as `>=0.3.0-rc.2 <0.4.0`: a runtime outside the range
+is refused at install with the reason, rather than loading and failing later.
+Details — Trae clients, platforms, account kinds — are in
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
 ## Limits worth knowing
 

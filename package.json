@@ -46,7 +46,7 @@
     "test": "node scripts/self-test.mjs && node scripts/route-test.mjs && node scripts/client-test.mjs && node scripts/provider-test.mjs && node scripts/features-test.mjs"
   },
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
   },
   "dsh": {
     "bundle": {
