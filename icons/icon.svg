@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Trae authorization">
+  <defs>
+    <linearGradient id="tca-badge" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f6f5c"/>
+      <stop offset="1" stop-color="#0d3f34"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#tca-badge)"/>
+  <path d="M64 22 96 39v34c0 18-13 29-32 35-19-6-32-17-32-35V39l32-17Z"
+        fill="none" stroke="#e8f5f0" stroke-width="6" stroke-linejoin="round" opacity="0.9"/>
+  <circle cx="64" cy="56" r="9" fill="none" stroke="#7fe3c0" stroke-width="6"/>
+  <path d="M64 65v20" stroke="#7fe3c0" stroke-width="6" stroke-linecap="round"/>
+</svg>

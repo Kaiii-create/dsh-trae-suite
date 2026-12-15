@@ -1,0 +1,10 @@
+# Keep line endings LF in the repository whatever the platform, so a checkout
+# on Windows does not produce a diff against every line.
+* text=auto eol=lf
+
+# Binary assets are untouched.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary

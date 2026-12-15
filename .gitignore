@@ -1,0 +1,20 @@
+# Dependencies
+node_modules/
+pnpm-lock.yaml
+
+# Generated media and local artefacts
+trae-images/
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.log
+
+# Local credentials and state — never commit these
+.trae-auth*.json
+.trae-auth*.json.*
+.trae-pool*.json
+.trae-prefs*.json
+.trae-auth*.lock
+.env
+.env.*

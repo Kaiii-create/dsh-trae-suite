@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Trae authorization and models",
+    "description": "Use Trae CN models directly in DSH with no other plugin. The settings page has four tabs: Accounts (authorization, account table, account pool), Models (a catalog table where you tick only the models the picker offers), Automation (daily check-in and the text-to-image switch), Usage (per-account balances and check-in state). Credentials merge into /.trae-auth.cn.json; tokens never appear on the page, in the conversation, or in any log. Personal CN accounts only. Location: DSH → Settings → Trae authorization.",
+    "detail": "docs/DETAIL.md"
+  }
+}

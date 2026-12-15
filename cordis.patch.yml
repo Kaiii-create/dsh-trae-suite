@@ -1,0 +1,6 @@
+# Adds a settings page that authorizes Trae CN accounts from inside DSH.
+# It reads and writes the same credential file dsh-connect-trae uses, and does
+# not change that plugin's rows, providers, pool or default model.
+- insert:
+    - id: dsh-trae-suite
+      name: dsh-trae-suite

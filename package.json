@@ -1,0 +1,65 @@
+{
+  "name": "dsh-trae-suite",
+  "version": "0.1.0",
+  "description": "Trae CN models, account pool, daily check-in, text-to-image and usage for DeepSeek Harness, with in-app authorization. Self-contained.",
+  "type": "module",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icons/icon.svg"
+  },
+  "files": [
+    "lib",
+    "locale/*.json",
+    "icons",
+    "docs",
+    "scripts/*.mjs",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "icon": "icons/icon.svg",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "trae",
+    "trae-cn",
+    "oauth",
+    "authorization",
+    "account-pool",
+    "checkin",
+    "text-to-image",
+    "usage"
+  ],
+  "license": "MIT",
+  "author": "Kaiii-create",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kaiii-create/dsh-trae-suite.git"
+  },
+  "homepage": "https://github.com/Kaiii-create/dsh-trae-suite#readme",
+  "bugs": {
+    "url": "https://github.com/Kaiii-create/dsh-trae-suite/issues"
+  },
+  "scripts": {
+    "test": "node scripts/self-test.mjs && node scripts/route-test.mjs && node scripts/client-test.mjs && node scripts/provider-test.mjs && node scripts/features-test.mjs"
+  },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
