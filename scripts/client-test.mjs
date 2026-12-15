@@ -349,7 +349,9 @@ const excludedRow = render({
 })
 assert.ok(excludedRow.includes('excludedRejected'), 'names the exclusion reason')
 
-// The usage tab is a table of balances and check-in state.
+// The usage tab is a TOKEN table: real counts per account, not a credit
+// balance. The balance now lives on the account row, where "how much is left on
+// this account" belongs.
 const usageTable = render({
   tab: 'usage',
   usage: {
@@ -357,16 +359,51 @@ const usageTable = render({
       {
         accountId: 'a'.repeat(24),
         accountName: 'demo',
-        credits: { total: 2652.4, generalAvailable: 0, workAvailable: 2652.4, expiry: {} },
-        checkin: { checkedIn: false, enabled: true, didCheckedIn: false, credits: 50 },
+        tokens: {
+          total: 1_234_567,
+          input: 18_000,
+          output: 95_000,
+          reasoning: 90_000,
+          requests: 12,
+          today: { total: 2340, requests: 3 },
+        },
       },
     ],
   },
   status: { authFile: 'C:/x.json', live: false, saving: false, accounts: [], pending: null },
 })
 assert.ok(usageTable.includes('tca-table'), 'usage tab renders a table')
-assert.ok(usageTable.includes('2,652'), 'shows a formatted balance')
-assert.ok(usageTable.includes('checkinClaim'), 'offers a claim button')
+assert.ok(usageTable.includes('colInput'), 'usage table has an Input column')
+assert.ok(usageTable.includes('colReasoning'), 'usage table has a Reasoning column')
+assert.ok(usageTable.includes('1.23M'), 'formats a large total compactly')
+assert.ok(usageTable.includes('18k') || usageTable.includes('18.0k'), 'shows the input count')
+// Under ten thousand a count stays exact: "2340" is easier to compare against
+// a bill than "2.3k".
+assert.ok(usageTable.includes('2340'), 'shows today\'s total exactly when small')
+
+// The accounts tab carries the balance and the check-in state on the row.
+const accountWithFacts = render({
+  tab: 'accounts',
+  settings: {
+    ...settingsDoc,
+    accounts: [
+      {
+        accountId: 'a'.repeat(24),
+        accountName: 'demo',
+        expiresAtMs: Date.now() + 1e9,
+        inPool: true,
+        credits: { total: 2652.4, generalAvailable: 0, workAvailable: 2652.4 },
+        checkin: { checkedIn: false, enabled: true, didCheckedIn: false },
+        tokens: { total: 1234, requests: 2 },
+      },
+    ],
+  },
+  status: { authFile: 'C:/x.json', live: false, saving: false, accounts: [], pending: null },
+})
+assert.ok(accountWithFacts.includes('2,652'), 'the account row shows its credit balance')
+assert.ok(accountWithFacts.includes('checkinClaim'), 'the account row offers a claim button')
+// 1234 is under ten thousand, so it stays exact; the request count rides along.
+assert.ok(accountWithFacts.includes('1234 (2)'), 'the account row shows its token total with request count')
 
 // 7. The stylesheet uses the paired button tokens, never brand-primary with a
 //    literal white label: brand-primary is near-WHITE in dark mode.

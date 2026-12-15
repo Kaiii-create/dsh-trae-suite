@@ -27,6 +27,7 @@ import { COMMON_MODEL_IDS, catalogForPage, isModelOffered, selectModels } from '
 import { exclusionOf, nextMember, outcomeOfCode, pickAccount, rankPool } from '../lib/pool.js'
 import { parseUsageSnapshot, toCredits } from '../lib/usage.js'
 import { ImageError, cooldownAfter, extensionOf, normalizeSize, parseImageResponse, signedUrlOf } from '../lib/image.js'
+import { StatsStore, emptyStats, readStats, statsPathOf, statsTable } from '../lib/stats.js'
 
 /** A roster with the curated ids plus two others, so selection has room to work. */
 const roster = [
@@ -260,7 +261,59 @@ const roster = [
 }
 //#endregion
 
+//#region token stats ledger
+{
+  const folder = await mkdtemp(join(tmpdir(), 'dsh-trae-stats-'))
+  const file = join(folder, '.trae-stats.cn.json')
+  const now = 1_700_000_000_000
+  try {
+    // A missing ledger is empty, not an error: the first turn creates it.
+    assert.deepEqual(await readStats(file), emptyStats())
+
+    // Concurrent records must not lose an increment: the store serialises them.
+    const store = new StatsStore({ filename: file })
+    await Promise.all([
+      store.record({ accountId: 'A', accountName: 'Alpha', usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 }, atMs: now }),
+      store.record({ accountId: 'A', accountName: 'Alpha', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, atMs: now }),
+      store.record({ accountId: 'B', accountName: 'Beta', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 }, atMs: now }),
+    ])
+    const stats = await store.snapshot()
+    assert.equal(stats.accounts.A.requests, 2, 'both writes for one account landed')
+    assert.equal(stats.accounts.A.totalTokens, 165)
+    assert.equal(stats.accounts.B.totalTokens, 10)
+    assert.equal(stats.accounts.A.accountName, 'Alpha')
+
+    // The per-day bucket is separate from the lifetime total.
+    const table = statsTable(stats, now)
+    const alpha = table.rows.find((row) => row.accountId === 'A')
+    assert.equal(alpha.today.totalTokens, 165, "today's bucket mirrors the lifetime total on a fresh ledger")
+    assert.equal(alpha.requests, 2)
+
+    // The provider's own total wins; a sample without one falls back to the parts.
+    await store.record({ accountId: 'A', usage: { inputTokens: 3, outputTokens: 2, reasoningTokens: 20 }, atMs: now })
+    const after = statsTable(await store.snapshot(), now).rows.find((row) => row.accountId === 'A')
+    assert.equal(after.totalTokens, 170, 'no provider total means input+output, reasoning counted separately')
+    assert.equal(after.reasoningTokens, 20)
+
+    // A corrupt ledger is set aside and an empty one used: a broken counter
+    // must not keep the plugin from starting.
+    await writeFile(file, '{broken', 'utf8')
+    const recovered = await readStats(file)
+    assert.deepEqual(recovered, emptyStats())
+    const { readdir } = await import('node:fs/promises')
+    const names = await readdir(folder)
+    assert.ok(names.some((name) => name.includes('.corrupt-')), 'the broken file is kept for inspection')
+
+    // The ledger path is the one the Host resolves.
+    assert.ok(statsPathOf('/tmp/whatever').includes('.trae-stats.cn.json'))
+  } finally {
+    await rm(resolve(folder), { recursive: true, force: true })
+  }
+}
+//#endregion
+
 console.log('PASS: preference defaults/corruption recovery, curated-default selection and its fallbacks,')
 console.log('      pool exclusion (no cooldown for a rejected credential), ranking, no rotation when off,')
-console.log('      credits projection with cumulative expiry, and the image argument/response guards.')
+console.log('      credits projection with cumulative expiry, the image argument/response guards,')
+console.log('      and the token ledger (serialised concurrent writes, per-day buckets, corrupt recovery).')
 console.log('Synthetic data only; no account, network or credit was used.')
