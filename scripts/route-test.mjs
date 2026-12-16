@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * End-to-end test of the Host half: it drives the REAL `apply()` against a fake
+ * End-to-end test of the Host routes: it drives `registerRoutes()` against a fake
  * webserver and fake request/response objects, and walks the whole flow —
  * generate, receive the callback, confirm, save — then reads the vault back.
  *
@@ -27,10 +27,10 @@ function token(uid, exp = Math.floor(Date.now() / 1000) + 3600, idField = 'id') 
   return `${header}.${payload}.fakeSignature`
 }
 
-const callbackQuery = (uid) =>
+const callbackQuery = (uid, trace = TRACE) =>
   new URLSearchParams({
     scope: 'solo',
-    login_trace_id: TRACE,
+    login_trace_id: trace,
     userJwt: JSON.stringify({
       Token: token(uid),
       RefreshToken: `route-refresh-${uid}`,
@@ -51,24 +51,6 @@ globalThis.fetch = async (url, options = {}) => {
   assert.equal(options.method, 'POST')
   assert.match(options.headers.Authorization, /^Cloud-IDE-JWT /)
   return new Response(JSON.stringify({ code: 0, data: {} }))
-}
-
-/** A fake Cordis context that records effects and injects the fake services. */
-function fakeContext(services) {
-  const effects = []
-  return {
-    logger: { info() {} },
-    effect(fn, label) {
-      effects.push(label)
-      const dispose = fn()
-      return () => dispose?.()
-    },
-    inject(names, callback) {
-      assert.deepEqual(names, ['webServer'])
-      callback(services)
-    },
-    effects,
-  }
 }
 
 /** A fake webserver that keeps every registered route addressable. */
@@ -137,14 +119,20 @@ try {
   // `flow.js` rather than `index.js`: the Cordis entry point imports the
   // Schemastery Config schema, which only resolves inside the profile. The flow
   // and its routes are the behaviour under test, and they are dependency-free.
-  const { AuthFlow, registerRoutes } = await import('../lib/flow.js')
+  const { AuthFlow, registerRoutes, originAllowed } = await import('../lib/flow.js')
   server = fakeWebServer()
   const flow = new AuthFlow({
     authFile: vault,
     device: Promise.resolve({ machineId: 'test-machine', deviceId: 'test-device' }),
-    origin: 'http://127.0.0.1:65015',
+    origin: server.webServer.getOrigin(),
   })
-  const disposeRoutes = registerRoutes(server, flow, () => 'http://127.0.0.1:65015')
+  const disposeRoutes = registerRoutes(server, flow, server.webServer.getOrigin)
+  const receive = (uid) => flow.receive(flow.session.token, callbackQuery(uid, flow.session.trace))
+  const notifications = []
+  flow.onSaved = async (saved) => {
+    notifications.push(saved.account.accountId)
+    throw new Error('Synthetic cache failure')
+  }
 
   // 1. Every route this bundle owns is registered, and only the callback is anonymous.
   const paths = [...server.routes.keys()].sort()
@@ -152,6 +140,7 @@ try {
     '/plugins/dsh-trae-suite/authorize',
     '/plugins/dsh-trae-suite/cancel',
     '/plugins/dsh-trae-suite/checkin',
+    '/plugins/dsh-trae-suite/composer',
     '/plugins/dsh-trae-suite/refresh-models',
     '/plugins/dsh-trae-suite/save',
     '/plugins/dsh-trae-suite/settings',
@@ -169,6 +158,7 @@ try {
   assert.equal(result.status, 200)
   let body = JSON.parse(result.body)
   assert.deepEqual(body.accounts, [])
+  assert.equal(body.messageKey, 'ready')
   assert.equal(body.live, false)
   assert.equal(body.authFile, resolve(vault))
 
@@ -183,6 +173,17 @@ try {
     }),
   )
   assert.equal(result.status, 403)
+  for (const origin of ['http://localhost:65015', 'http://[::1]:65015'])
+    assert.equal(originAllowed(fakeRequest({ headers: { origin } }), flow.origin), true)
+  for (const origin of ['http://127.0.0.1:1234', 'http://localhost:1234', 'https://127.0.0.1:65015', 'null', ''])
+    assert.equal(originAllowed(fakeRequest({ headers: { origin } }), flow.origin), false)
+  const local = fakeRequest({ headers: { origin: 'http://localhost:65015' } })
+  local.socket.localPort = 65015
+  assert.equal(originAllowed(local, ''), true, 'the listening socket supplies the port if getOrigin is unavailable')
+  local.socket.localPort = 65016
+  assert.equal(originAllowed(local, ''), false)
+  assert.equal(originAllowed(local, 'https://localhost:65015'), false)
+  assert.equal(originAllowed(fakeRequest({ headers: { origin: 'http://10.0.0.2:1234' } }), 'http://10.0.0.2:65015'), false)
 
   // 4. Starting a flow returns a link to the official site carrying this flow's trace.
   result = await invoke(
@@ -247,6 +248,8 @@ try {
   const saved = JSON.parse(result.body)
   assert.equal(saved.count, 1)
   assert.equal(saved.updated, false)
+  assert.match(saved.account.accountId, /^[a-f0-9]{24}$/)
+  assert.deepEqual(notifications, [saved.account.accountId], 'a failing cache hook cannot undo the save')
   const written = JSON.parse(await readFile(vault, 'utf8'))
   assert.equal(written.version, 2)
   assert.equal(written.credentials.length, 1)
@@ -259,6 +262,8 @@ try {
   assert.equal(body.live, false)
   assert.equal(body.pending, null)
   assert.equal(body.accounts.length, 1)
+  assert.equal(body.messageKey, 'savedAdded')
+  assert.doesNotMatch(body.message, /重新检测账号/)
 
   // 12. A replayed callback after the flow ended cannot resurrect it.
   result = await invoke(server, callbackUrl.pathname, fakeRequest({ url: `${callbackUrl.pathname}?${callbackQuery('A')}` }))
@@ -291,53 +296,90 @@ try {
   assert.equal(result.status, 204)
   assert.equal(result.headers['Access-Control-Allow-Origin'], 'https://www.trae.cn')
 
-  // 14b. An expired flow reports `expired` AND stops claiming it is waiting.
-  //      Regression: `live` went false but the message still said "waiting", so the
-  //      page showed a grey dot above a sentence promising a callback.
-  {
-    const { AuthFlow } = await import('../lib/flow.js')
-    const shortFlow = new AuthFlow({
-      authFile: vault,
-      device: Promise.resolve({ machineId: 'm', deviceId: 'd' }),
-      origin: 'http://127.0.0.1:65015',
-    })
-    await shortFlow.start()
-    assert.equal(shortFlow.live, true)
-    assert.equal(shortFlow.expired, false)
-    // Age the deadline instead of waiting ten minutes.
-    shortFlow.session.deadline = Date.now() - 1
-    assert.equal(shortFlow.live, false)
-    assert.equal(shortFlow.expired, true)
-    const stale = await shortFlow.snapshot()
-    assert.equal(stale.live, false)
-    assert.equal(stale.expired, true)
-    assert.equal(stale.deadline, null, 'an expired flow reports no deadline to count down')
-    // A callback into the expired flow is refused, so a stale link cannot deliver.
-    const late = await shortFlow.receive(shortFlow.session.token, callbackQuery('Z'))
-    assert.equal(late.ok, false)
+  // Both outcomes of a delayed callback are inert after cancellation, expiry or restart.
+  for (const change of ['cancel', 'expire', 'restart']) {
+    for (const success of [true, false]) {
+      await flow.start()
+      assert.equal((await flow.snapshot()).messageKey, 'waiting')
+      const first = Promise.withResolvers()
+      flow.fetcher = () => first.promise
+      const late = receive('stale')
+      assert.equal(flow.session.processing, true)
+      const second = Promise.withResolvers()
+      let current
+      if (change === 'cancel') flow.cancel()
+      if (change === 'expire') flow.session.deadline = Date.now() - 1
+      if (change === 'restart') {
+        await flow.start()
+        flow.fetcher = () => second.promise
+        current = receive('new')
+      }
+      const before = await flow.snapshot()
+      assert.equal(before.messageKey, { cancel: 'cancelled', expire: 'expired', restart: 'verifying' }[change])
+      if (success) first.resolve(Response.json({ code: 0 }))
+      else first.reject(new Error('Synthetic verification failure'))
+      assert.equal((await late).ok, false)
+      assert.equal(flow.messageKey, before.messageKey)
+      assert.deepEqual(await flow.snapshot(), before)
+      if (current) {
+        assert.equal(flow.session.processing, true, 'an older failure cannot unlock a newer callback')
+        second.resolve(Response.json({ code: 0 }))
+        assert.equal((await current).ok, true)
+        assert.equal((await flow.snapshot()).pending.userId, 'new')
+      }
+    }
   }
 
-  // 14c. Every snapshot carries a message code the page can translate.
-  {
-    const { AuthFlow } = await import('../lib/flow.js')
-    const coded = new AuthFlow({
-      authFile: vault,
-      device: Promise.resolve({ machineId: 'm', deviceId: 'd' }),
-      origin: 'http://127.0.0.1:65015',
-    })
-    assert.equal((await coded.snapshot()).messageKey, 'ready')
-    await coded.start()
-    assert.equal((await coded.snapshot()).messageKey, 'waiting')
-    coded.cancel()
-    assert.equal((await coded.snapshot()).messageKey, 'cancelled')
-  }
+  // Expiry after verification must remove the confirmation prompt as well as the link.
+  await flow.start()
+  flow.fetcher = globalThis.fetch
+  assert.equal((await receive('Z')).ok, true)
+  flow.session.deadline = Date.now() - 1
+  const stale = await flow.snapshot()
+  assert.equal(stale.live, false)
+  assert.equal(stale.expired, true)
+  assert.equal(stale.messageKey, 'expired')
+  assert.equal(stale.deadline, null)
+  assert.equal(stale.pending, null)
+  assert.equal((await receive('Z')).ok, false)
+  await assert.rejects(flow.save(), /没有可保存/)
+  assert.deepEqual(notifications, [saved.account.accountId])
 
-  // 15. Unloading the plugin removes every route it registered.
-  assert.equal(server.routes.size, 10)
+  // A current rejection is retryable. Once confirmed, even an earlier start still
+  // waiting for the vault cannot replace that session or the saved message.
+  await flow.start()
+  flow.fetcher = async () => Response.json({ code: 1 })
+  assert.equal((await receive('A')).ok, false)
+  assert.equal(flow.session.processing, false)
+  flow.fetcher = globalThis.fetch
+  assert.equal((await receive('A')).ok, true)
+  const superseded = assert.rejects(flow.start(), /失效/)
+  const commit = flow.save()
+  assert.throws(() => flow.cancel(), /正在原子保存/)
+  await assert.rejects(flow.start(), /正在原子保存/)
+  await assert.rejects(flow.save(), /正在原子保存/)
+  assert.equal((await commit).updated, true)
+  await superseded
+  assert.equal(flow.saving, false)
+  assert.equal(flow.messageKey, 'savedUpdated')
+  assert.deepEqual(notifications, [saved.account.accountId, saved.account.accountId])
+
+  // Unloading detaches the cache hook and removes every route, but cannot undo a write.
+  await flow.start()
+  assert.equal((await receive('B')).ok, true)
+  const finalCommit = flow.save()
+  assert.equal(server.routes.size, 11)
   disposeRoutes()
   assert.equal(server.routes.size, 0, 'disposal removes every route')
+  assert.equal(flow.live, false)
+  assert.equal(flow.pending, undefined)
+  assert.equal((await finalCommit).count, 2)
+  assert.equal(flow.saving, false)
+  assert.equal(notifications.length, 2)
+  await assert.rejects(flow.start(), /停用/)
   console.log('PASS: routes registered with the right admission, foreign Origin refused, link + trace contract,')
   console.log('      wrong-token and replay callbacks refused, callback stages without writing, confirm writes once,')
+  console.log('      late callbacks isolated, expiry clears pending, save is exclusive and independent of cache refresh,')
   console.log('      flow ends, non-loopback peers refused, PNA preflight answered.')
   console.log('Synthetic credentials, intercepted network and a temporary directory only.')
 } finally {

@@ -4,7 +4,7 @@
 
 | Range | Status |
 |---|---|
-| `>=0.3.0-rc.2 <0.4.0` | Supported. Tested against `0.3.0-rc.2` (Desktop, Windows). |
+| `>=0.3.0-rc.2 <0.4.0` | Declared range. API reference: Desktop `0.3.0-rc.2` (Windows). Other releases have not been individually verified. |
 | `<0.3.0-rc.2` | Rejected at install. |
 | `>=0.4.0` | Rejected until re-tested — service names can change in a minor. |
 
@@ -16,8 +16,7 @@ later.
 
 ### Why this range and not something looser
 
-The bundle injects six Host services and two Client services, and every one is
-part of the compatibility contract:
+The main service dependencies are:
 
 | Service | Used for |
 |---|---|
@@ -25,9 +24,8 @@ part of the compatibility contract:
 | `webServer` | mounts the authorization callback and the settings API routes |
 | `tools` | registers `trae_draw_image` when the switch is on |
 | `workingDirectory` | resolves the session directory for saved images |
-| `configEditor` | not used for writes (prefs live in a plugin-owned file) but still part of the mounted surface |
-| `logger` | diagnostics |
-| Client: `slots`, `locale` | the settings page and its translations |
+| `attachments` (optional) | resolves image references for multimodal inputs |
+| Client: UI renderer, slots, locale | the settings page, composer placement and translations |
 
 A rename in any of these between minor versions would break the bundle at
 runtime rather than at install time, so the upper bound is honest: untested
@@ -35,16 +33,15 @@ minors are refused until verified.
 
 ## Trae clients
 
-The machine's Trae install is read for a device identity and an optional
-sign-in; credentials themselves come from the authorization flow or the
-credential file.
+Local installations supply device identity and version information, not
+sign-ins. Credentials come from confirmed browser authorization or an existing
+CN credential file. A fallback identity may not be accepted by Trae.
 
 | Client | Identity | Sign-in mirror | Notes |
 |---|---|---|---|
-| Trae CN (Windows / macOS / Linux) | yes | yes | the primary target |
-| TRAE SOLO CN | yes | yes | same storage shape under its own app name |
-| Trae (international) | detected | detected but NOT served | personal CN only; an international sign-in is listed but refused rather than billed through the wrong gateway |
-| TRAE SOLO (international) | detected | detected but NOT served | same |
+| Trae CN (Windows / macOS / Linux) | yes | no | the primary target |
+| TRAE SOLO CN | yes | no | same storage shape under its own app name |
+| International clients | no | no | not served |
 
 ## Platforms
 
@@ -54,8 +51,8 @@ credential file.
 | macOS | `~/Library/Application Support/<app>/…` | same | path handled, not tested here |
 | Linux | `$XDG_CONFIG_HOME/<app>/…` (else `~/.config`) | same | path handled, not tested here |
 
-`DSH_HOME` defaults to `~/.dsh`; a relocated home works through the
-`authFile` setting.
+`DSH_HOME` defaults to `~/.dsh`. `authFile` overrides the credential file only,
+not the preferences, catalog cache or statistics location.
 
 ## Trae accounts
 

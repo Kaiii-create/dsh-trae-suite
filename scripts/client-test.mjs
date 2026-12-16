@@ -174,8 +174,36 @@ assert.equal(sections[0].id, 'dsh-trae-suite')
 assert.equal(typeof sections[0].label, 'function', 'label is a thunk so it follows the active locale')
 assert.equal(sections[0].order, 31)
 
-// 3. Both slots are injected through the owner, not registered blind.
-assert.deepEqual(injected.sort(), ['settings.section', 'settings.section.icon'])
+// 3. All owned slots are injected through the owner, not registered blind.
+assert.deepEqual(injected.sort(), ['conversation.composer.dock', 'conversation.input.right', 'settings.section', 'settings.section.icon'])
+const composerSlots = registered.filter((item) => item.kind === 'slot' && item.name === 'conversation.input.right')
+assert.equal(composerSlots.length, 1, 'registers the composer credits readout')
+{
+  const ComposerPoints = composerSlots[0].component
+  stateQueue = [
+    {
+      showPoints: true,
+      creditPosition: 'composer',
+      pool: { enabled: true, autoSelect: true },
+      accounts: [{ accountId: 'a'.repeat(24), accountName: 'demo', total: 2652 }],
+      activeAccountId: 'a'.repeat(24),
+      totalCredits: 2652,
+    },
+    true,
+    false,
+    '',
+  ]
+  const tree = JSON.stringify(ComposerPoints({ t: (key) => key, position: 'composer', useProjection: () => ({ next: { provider: 'trae' } }) }))
+  stateQueue = []
+  assert.ok(tree.includes('2,652'), 'composer readout shows formatted total credits')
+  assert.ok(tree.includes('tca-cp-panel'), 'composer popover renders when open')
+
+  // Hidden when another provider (e.g. workbuddy) is selected.
+  stateQueue = [{ showPoints: true, creditPosition: 'composer', accounts: [{ accountId: 'a', accountName: 'demo', total: 100 }], totalCredits: 100 }, false, false, '']
+  const hidden = ComposerPoints({ t: (key) => key, position: 'composer', useProjection: () => ({ next: { provider: 'workbuddy' } }) })
+  stateQueue = []
+  assert.equal(hidden, null, 'composer readout hides when a non-trae provider is selected')
+}
 
 // 4. The style effect is owned, so unload removes the CSS.
 assert.ok(effects.some((label) => String(label).includes('styles')), 'registers the stylesheet as an owned effect')
@@ -338,6 +366,19 @@ const accountTable = render({
 assert.ok(accountTable.includes('tca-table'), 'accounts tab renders a table')
 assert.ok(accountTable.includes('demo'), 'shows the account')
 assert.ok(accountTable.includes('type":"checkbox'), 'has a pool-member checkbox')
+assert.ok(accountTable.includes('poolDisabledNote'))
+for (const [autoSelect, note] of [[false, 'poolManualNote'], [true, 'poolEnabledNote']]) {
+  const tab = render({ tab: 'accounts', settings: { ...settingsDoc, pool: { enabled: true, autoSelect } } })
+  assert.ok(tab.includes(note), 'billing note must match the selected mode')
+}
+
+const degraded = render({
+  tab: 'models',
+  settings: { ...settingsDoc, providerState: 'conflict', catalogState: 'failed' },
+  status: { live: false, accounts: [] },
+})
+assert.ok(degraded.includes('providerConflict'), 'a duplicate provider is visible even if the page registered')
+assert.ok(degraded.includes('catalogFailed') && degraded.includes('GLM-5.3-Flash'), 'refresh errors leave cached models visible')
 
 const excludedRow = render({
   tab: 'accounts',
@@ -365,7 +406,7 @@ const usageTable = render({
           output: 95_000,
           reasoning: 90_000,
           requests: 12,
-          today: { total: 2340, requests: 3 },
+          today: { totalTokens: 2340, requests: 3 },
         },
       },
     ],

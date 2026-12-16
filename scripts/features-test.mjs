@@ -56,17 +56,20 @@ const roster = [
     const text = await readFile(file, 'utf8')
     assert.ok(text.trim().endsWith('}'))
 
-    // A corrupt file must not block the plugin: defaults are used and the bytes
-    // are kept beside it under a `.corrupt-` name.
-    await writeFile(file, '{broken', 'utf8')
-    const recovered = await readPrefs(file)
-    assert.deepEqual(recovered, { ...DEFAULT_PREFS })
-    // The broken bytes were moved aside, not discarded: a hand edit is recoverable.
-    const { readdir } = await import('node:fs/promises')
-    const names = await readdir(folder)
-    const quarantined = names.find((name) => name.includes('.corrupt-'))
-    assert.ok(quarantined, 'the broken file is kept beside the live one')
-    assert.equal(await readFile(join(folder, quarantined), 'utf8'), '{broken')
+    await Promise.all([
+      updatePrefs(file, (p) => setPool(p, { accountId: 'b' })),
+      updatePrefs(file, (p) => setFlag(p, 'showPoints', false)),
+    ])
+    const merged = await readPrefs(file)
+    assert.equal(merged.pool.accountId, 'b')
+    assert.equal(merged.showPoints, false)
+    // Never silently revert a damaged billing policy to the first account.
+    for (const broken of ['{broken', 'null', '{"pool":{"accountId":5}}', '{"pool":{"memberAccountIds":[false]}}']) {
+      await writeFile(file, broken)
+      await assert.rejects(readPrefs(file), /已暂停计费/)
+      await assert.rejects(updatePrefs(file, (p) => p), /已暂停计费/)
+      assert.equal(await readFile(file, 'utf8'), broken)
+    }
   } finally {
     await rm(resolve(folder), { recursive: true, force: true })
   }
@@ -172,12 +175,20 @@ const roster = [
   const members = [member('a', { credits: { generalAvailable: 1, workAvailable: 0 } }), member('b', { credits: { generalAvailable: 900, workAvailable: 0 } })]
   const off = pickAccount({ members, pool: { enabled: false, accountId: 'a' }, nowMs: now })
   assert.equal(off.account.accountId, 'a')
+  assert.equal(pickAccount({ members, pool: { enabled: false, accountId: 'missing' } }), undefined)
+  assert.equal(pickAccount({ members: [member('x', { probe: { outcome: 'credential-rejected' } })], pool: { enabled: true } }), undefined)
 
   // Pool ON with autoSelect false: still uses the bound account.
   assert.equal(pickAccount({ members, pool: { enabled: true, autoSelect: false, accountId: 'a' }, nowMs: now }).account.accountId, 'a')
 
-  // Pool ON: picks the best usable account.
-  assert.equal(pickAccount({ members, pool: { enabled: true, autoSelect: true }, nowMs: now }).account.accountId, 'b')
+  // Pool ON: picks the best usable account and preserves the credential row.
+  const membersWithRows = [
+    member('a', { row: { edition: 'cn', userId: 'u-a' }, credits: { generalAvailable: 1, workAvailable: 0 } }),
+    member('b', { row: { edition: 'cn', userId: 'u-b' }, credits: { generalAvailable: 900, workAvailable: 0 } }),
+  ]
+  const picked = pickAccount({ members: membersWithRows, pool: { enabled: true, autoSelect: true }, nowMs: now })
+  assert.equal(picked.account.accountId, 'b')
+  assert.equal(picked.row?.userId, 'u-b', 'rankPool must preserve member.row for CredentialStore.current/next')
 
   // Next member: skips tried and excluded accounts, so one request does not loop.
   const next = nextMember(ranked, new Set(['lapsing']), now)
@@ -202,12 +213,12 @@ const roster = [
     user_entitlement_pack_list: [
       {
         display_desc: 'general',
-        entitlement_base_info: { quota: { credits_limit: 60 }, available_endpoint: 1, end_time: Math.floor((now + 3 * 86_400_000) / 1000) },
+        entitlement_base_info: { quota: { credits_limit: 60 }, available_endpoint: 0, end_time: Math.floor((now + 3 * 86_400_000) / 1000) },
         usage: { credits_amount: 10 },
       },
       {
         display_desc: 'work',
-        entitlement_base_info: { quota: { credits_limit: 40 }, available_endpoint: 2, end_time: Math.floor((now + 10 * 86_400_000) / 1000) },
+        entitlement_base_info: { quota: { credits_limit: 40 }, available_endpoint: 1, end_time: Math.floor((now + 10 * 86_400_000) / 1000) },
         usage: { credits_amount: 20 },
       },
     ],
@@ -218,7 +229,15 @@ const roster = [
   const credits = toCredits(snapshot, now)
   assert.equal(credits.generalAvailable, 50)
   assert.equal(credits.workAvailable, 20)
-  assert.equal(credits.total, 70)
+  assert.equal(credits.total, 60, 'the upstream usage summary is authoritative')
+  assert.equal(toCredits({ packs: snapshot.packs }, now).total, 70)
+  const expired = toCredits({ packs: [{ endTimeMs: now, creditsLimit: 8, availableEndpoint: 0 }] }, now)
+  assert.deepEqual(expired, { total: 0, generalAvailable: 0, workAvailable: 0, expiry: {} })
+  const [first] = rankPool([
+    { account: { accountId: 'rich' }, credits: { generalAvailable: 100 } },
+    { account: { accountId: 'expiring' }, credits },
+  ], now)
+  assert.equal(first.account.accountId, 'expiring')
   // The 3-day pack is inside "within 7d".
   assert.equal(credits.expiry.within7d.total, 50)
   assert.ok(credits.expiry.within3d !== undefined)

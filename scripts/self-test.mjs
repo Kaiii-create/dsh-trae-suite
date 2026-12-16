@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { accountKey, listAccounts, loadVault, mergeCredential } from '../lib/vault.js'
+import { CredentialStore } from '../lib/credentials.js'
 import { authorizationUrl, credentialFromCallback } from '../lib/protocol.js'
 
 const HOST = 'https://api.trae.cn'
@@ -104,6 +105,27 @@ try {
   const afterThird = await loadVault(vault)
   assert.equal(afterThird.document.credentials.filter((item) => item.userId === 'A').length, 1)
   assert.equal(afterThird.document.credentials.find((item) => item.userId === 'A').accountName, 'A-renamed')
+  assert.deepEqual(afterThird.document.credentials.map((item) => item.userId), ['A', 'B'])
+
+  // A late response from a shared renewal cannot replace a newer browser login.
+  const delayed = Promise.withResolvers()
+  let exchanges = 0
+  const store = new CredentialStore({ authFile: vault, fetchImpl: async () => { exchanges++; return delayed.promise } })
+  const [previous] = await store.cnRows()
+  const pending = Promise.all([store.refresh(previous), store.refresh(previous)])
+  const login = row('A', { refreshToken: 'new-browser-authorization' })
+  await store.save(login)
+  store.reauthorized(accountKey(login))
+  delayed.resolve(Response.json({ Result: { UserID: 'A', Token: token('A'), RefreshToken: 'stale-response' } }))
+  await pending
+  assert.equal(exchanges, 1)
+  assert.equal((await store.cnRows())[0].refreshToken, login.refreshToken)
+
+  // An unsuccessful renewal is not attempted on every settings read.
+  const failed = new CredentialStore({ authFile: vault, fetchImpl: async () => { exchanges++; return new Response(null, { status: 503 }) } })
+  await failed.refresh(login)
+  await failed.refresh(login)
+  assert.equal(exchanges, 2)
 
   // 4. The account key matches the sibling plugin's formula, so the pool sees one account.
   assert.equal(accountKey(row('A')), createHash('sha256').update('cn\0A').digest('hex').slice(0, 24))

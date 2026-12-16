@@ -146,11 +146,11 @@ import { createAdapter } from '../lib/adapter.js'
 
   // A refusal inside a 200 body must throw, with the code preserved.
   const refusing = new StreamFolder()
-  assert.throws(() => refusing.fold('error', { code: 4011, message: 'throttled' }), (error) => {
+  assert.throws(() => refusing.fold('error', { code: 4011, message: 'private detail' }), (error) => {
     assert.ok(error instanceof TraeStreamError)
     assert.equal(error.code, 4011)
-    assert.match(error.message, /throttled/)
-    assert.match(error.message, /rate limit/, 'the hint is appended so the code is actionable')
+    assert.doesNotMatch(error.message, /private detail/)
+    assert.match(error.message, /rate limit/)
     return true
   })
 
@@ -160,9 +160,10 @@ import { createAdapter } from '../lib/adapter.js'
   assert.ok(ACCOUNT_FAILURES.has(1001))
   assert.ok(!ACCOUNT_FAILURES.has(4001), 'a channel mismatch must not be retried on another account')
 
-  // An unknown code keeps the upstream text rather than inventing a hint.
+  // An unknown code still identifies the failure without including a raw body.
   const unknown = refusalOf({ code: 9999, message: 'weird' })
-  assert.equal(unknown.message, 'weird')
+  assert.match(unknown.message, /9999/)
+  assert.doesNotMatch(unknown.message, /weird/)
 
   // Tool-call fragments accumulate under one index, which is how a client
   // reassembles a streamed call.
@@ -201,6 +202,15 @@ import { createAdapter } from '../lib/adapter.js'
   // Only the first fragment carries a name, so the delta must not repeat one.
   assert.equal(frame2[0].tool_calls[0].function.name, undefined)
   assert.equal(frame2[0].tool_calls[0].index, 0)
+  assert.equal(frame2[0].tool_calls[0].id, frame1[0].tool_calls[0].id)
+
+  // The same name is not a reason to combine calls with distinct wire keys.
+  for (const keys of [[{ id: 'a' }, { id: 'b' }], [{ index: 0 }, { index: 1 }]]) {
+    const parallel = new StreamFolder()
+    for (const key of keys) parallel.foldToolCall({ ...key, function_call: { name: 'read', arguments: '{}' } })
+    assert.equal(parallel.toolCalls.length, 2)
+    assert.equal(parallel.incompleteToolCall, false)
+  }
 }
 //#endregion
 
@@ -366,7 +376,7 @@ import { createAdapter } from '../lib/adapter.js'
     assert.equal(chunks.at(-1).reason.failure.code, 'empty')
   }
 
-  // An HTTP failure keeps the status and the body, which is the only explanation.
+  // HTTP failures keep the status but never echo a body.
   {
     const adapter = createAdapter({
       roster,
@@ -377,6 +387,7 @@ import { createAdapter } from '../lib/adapter.js'
     const chunks = await collect(adapter, { provider: 'trae', model: 'glm-5.3-flash', messages: [] })
     assert.equal(chunks.at(-1).reason.failure.code, 'http')
     assert.equal(chunks.at(-1).reason.failure.status, 500)
+    assert.doesNotMatch(JSON.stringify(chunks), /nope/)
   }
 
   // The adapter advertises every roster row, and none without a channel.
@@ -387,16 +398,21 @@ import { createAdapter } from '../lib/adapter.js'
     assert.ok(models.every((model) => adapter.channelOf(model.id) !== undefined))
     assert.equal(adapter.providerInfo().id, 'trae')
 
-    // Images are NOT advertised even on a row the directory marks multimodal:
-    // this adapter forwards text only, and claiming otherwise makes DSH send an
-    // image that is silently dropped from the request.
+    // Multimodal rows advertise image input; text-only rows advertise text only.
     const visual = createAdapter({
-      roster: { models: [{ id: 'v', name: 'V', function: 'f', multimodal: true }] },
+      roster: {
+        models: [
+          { id: 'v', name: 'V', function: 'f', multimodal: true },
+          { id: 't', name: 'T', function: 'f', multimodal: false },
+        ],
+      },
       credentialOf: async () => credential,
       identityOf: async () => identity,
     })
-    assert.deepEqual((await visual.listModels())[0].inputModalities, ['text'])
-    assert.deepEqual((await visual.resolveModel('v')).inputModalities, ['text'])
+    assert.deepEqual((await visual.listModels())[0].inputModalities, ['text', 'image'])
+    assert.deepEqual((await visual.resolveModel('trae', 'v')).inputModalities, ['text', 'image'])
+    assert.deepEqual((await visual.resolveModel('trae', 't')).inputModalities, ['text'])
+    assert.equal(visual.providerRetryPolicy('trae'), undefined)
 
     // prepareCall answers for the model it was ASKED about, not a fixed default:
     // DSH sizes the context and exposes reasoning controls from this.
@@ -425,10 +441,174 @@ import { createAdapter } from '../lib/adapter.js'
     assert.equal(ends[0].block.type, 'reasoning')
     assert.equal(ends[1].block.type, 'text')
   }
+
+  const opts = { provider: 'trae', model: 'glm-5.3-flash', messages: [] }
+  const text = 'event:output\ndata:{"response":"ok"}'
+  const done = 'event:done\ndata:{"finish_reason":"stop"}'
+  const refusal = 'event:error\ndata:{"code":4011,"message":"private detail"}'
+  const usage = 'event:token_usage\ndata:{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}'
+  const tool = (...tool_calls) => `event:output\ndata:${JSON.stringify({ tool_calls })}`
+  const first = tool({ id: 'a', index: 0, function_call: { name: 'read', arguments: '{' } })
+  const second = tool({ index: 0, function_call: { arguments: '}' } })
+  const toolDone = 'event:done\ndata:{"finish_reason":"tool_calls"}'
+  const adapterFor = (frames, overrides) => createAdapter({
+    roster,
+    credentialOf: async () => credential,
+    identityOf: async () => identity,
+    fetchImpl: sseFetch(frames),
+    ...overrides,
+  })
+
+  // Listing models must not refresh a credential or otherwise start a request.
+  for (const available of [false, true]) {
+    const adapter = adapterFor([], {
+      credentialOf: () => assert.fail('credential refresh'),
+      hasCredential: async () => available,
+    })
+    assert.equal((await adapter.listModels()).length, available ? 2 : 0)
+  }
+
+  for (const [frames, code] of [
+    [[done], 'empty'],
+    [[text], 'truncated'],
+    [[first, second], 'truncated'],
+    [[first, toolDone], 'incomplete-tool-call'],
+    [[text, toolDone], 'incomplete-tool-call'],
+    [[tool({ id: 'a', function_call: { arguments: '{}' } }), done], 'incomplete-tool-call'],
+  ]) {
+    const chunks = await collect(adapterFor(frames), opts)
+    assert.equal(chunks.at(-1).reason.failure.code, code)
+    assert.equal(chunks.filter((c) => c.type === 'finish').length, 1)
+  }
+  for (const reason of ['length', 'max_tokens', 'max-tokens']) {
+    const chunks = await collect(adapterFor([first, `event:done\ndata:{"finish_reason":"${reason}"}`]), opts)
+    assert.equal(chunks.at(-1).reason.kind, 'max-tokens')
+  }
+  {
+    const chunks = await collect(adapterFor([first, second, toolDone]), opts)
+    assert.deepEqual(chunks.filter((c) => c.type === 'tool-call-delta').map((c) => c.id), ['a', 'a'])
+    assert.equal(chunks.at(-1).reason.kind, 'tool-calls')
+  }
+
+  // Raw credential rows can lack accountId. The same canonical key must drive
+  // failures, the exclusion set, and the ledger, even on a break at finish.
+  {
+    const failures = [], exclusions = [], ledger = []
+    let attempts = 0
+    const adapter = adapterFor([], {
+      fetchImpl: async () => sseFetch(++attempts === 1 ? [refusal] : [text, usage, done])(),
+      credentialIdOf: (row) => `cn:${row.userId}`,
+      nextCredential: async (tried) => {
+        exclusions.push([...tried])
+        return { ...credential, userId: 'v' }
+      },
+      rememberFailure: (...args) => failures.push(args),
+      recordUsage: async (entry) => ledger.push(entry),
+    })
+    const types = []
+    for await (const chunk of adapter.stream(opts)) {
+      types.push(chunk.type)
+      if (chunk.type === 'finish') break
+    }
+    assert.deepEqual(types.slice(-2), ['usage', 'finish'])
+    assert.equal(attempts, 2)
+    assert.deepEqual(failures, [['cn:u', 'rate-limited']])
+    assert.deepEqual(exclusions, [['cn:u']])
+    assert.deepEqual(ledger, [{ accountId: 'cn:v', accountName: 'a', usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }])
+  }
+
+  // A broken selector cannot loop, resubmit on an unidentifiable row, or
+  // switch accounts after even one visible delta.
+  for (const [ids, prefix, attempts, selections] of [
+    [['a', 'b', 'c', 'd'], [], 3, 2],
+    [['a', 'b', 'a'], [], 2, 2],
+    [['a', undefined], [], 1, 1],
+    [[undefined, 'b'], [], 1, 0],
+    [['a', 'b'], [text], 1, 0],
+    [['a', 'b'], [first], 1, 0],
+    [['a', 'b'], [usage], 1, 0],
+    [['a', 'b'], ['event:output\ndata:{"reasoning_content":"think"}'], 1, 0],
+  ]) {
+    let sent = 0, asked = 0
+    const adapter = adapterFor([], {
+      credentialIdOf: (row) => row.userId,
+      credentialOf: () => ({ ...credential, userId: ids[0] }),
+      nextCredential: () => ({ ...credential, userId: ids[++asked] }),
+      fetchImpl: async () => { sent++; return sseFetch([...prefix, refusal])() },
+    })
+    const chunks = await collect(adapter, opts)
+    assert.equal(sent, attempts)
+    assert.equal(asked, selections)
+    assert.equal(chunks.at(-1).reason.failure.code, 'trae-4011')
+    assert.doesNotMatch(JSON.stringify(chunks), /private detail/)
+  }
+
+  // A lost response may already have been billed; restrictions aren't throttling.
+  for (const [code, fetchImpl] of [
+    ['transport', async () => { throw new TypeError('private detail') }],
+    ['trae-4017', sseFetch(['event:error\ndata:{"code":4017}'])],
+  ]) {
+    let switches = 0
+    const adapter = adapterFor([], { fetchImpl, nextCredential: () => { switches++ } })
+    const chunks = await collect(adapter, opts)
+    const failure = chunks.at(-1).reason.failure
+    assert.equal(failure.code, code)
+    assert.equal(failure.retryable, undefined)
+    assert.doesNotMatch(failure.message, /private detail/)
+    assert.equal(switches, 0)
+  }
+
+  // Cancel before starting, during a request, or when the peer falls silent.
+  for (const mode of ['before', 'during', 'timeout']) {
+    const controller = new AbortController()
+    let fetched = 0, switched = 0
+    if (mode === 'before') controller.abort()
+    const adapter = adapterFor([], {
+      idleTimeoutMs: 15,
+      fetchImpl: async (_, { signal }) => {
+        fetched++
+        if (mode === 'during') controller.abort(new Error('private detail'))
+        signal.throwIfAborted()
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+      },
+      nextCredential: () => { switched++ },
+    })
+    const chunks = await collect(adapter, { ...opts, signal: controller.signal })
+    const { reason } = chunks.at(-1)
+    assert.equal(reason.kind, mode === 'timeout' ? 'error' : 'aborted')
+    assert.equal(reason.failure.code, mode === 'timeout' ? 'timeout' : 'aborted')
+    assert.doesNotMatch(JSON.stringify(chunks), /private detail/)
+    assert.equal(fetched, mode === 'before' ? 0 : 1)
+    assert.equal(switched, 0)
+  }
+
+  // Both early return and a timeout after headers must release a detached body.
+  for (const earlyReturn of [true, false]) {
+    let cancelled = false, requestSignal
+    const adapter = adapterFor([], {
+      idleTimeoutMs: 15,
+      fetchImpl: async (_, { signal }) => {
+        requestSignal = signal
+        return new Response(new ReadableStream({
+          start(stream) { stream.enqueue(new TextEncoder().encode(`${text}\n\n`)) },
+          cancel() { cancelled = true },
+        }))
+      },
+    })
+    for await (const chunk of adapter.stream(opts)) {
+      if (earlyReturn) {
+        assert.equal(chunk.type, 'block-start')
+        break
+      }
+      if (chunk.type === 'finish') assert.equal(chunk.reason.failure.code, 'timeout')
+    }
+    assert.equal(cancelled, true)
+    assert.equal(requestSignal.aborted, true)
+  }
 }
 //#endregion
 
 console.log('PASS: device-id selection (numeric entry wins), version-code binding, auth header pair,')
 console.log('      request shaping (array content, string parameters, function_call re-spelling),')
 console.log('      frame splitting across chunk and CRLF boundaries, refusal codes and retryability,')
-console.log('      directory row projection, and the adapter stream contract in eight scenarios.')
+console.log('      directory, bounded retries, accounting, stream termination, tool IDs, cancellation and timeout.')
