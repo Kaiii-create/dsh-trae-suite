@@ -27,10 +27,17 @@ function token(uid, exp = Math.floor(Date.now() / 1000) + 3600, idField = 'id') 
   return `${header}.${payload}.fakeSignature`
 }
 
-const callbackQuery = (uid, trace = TRACE) =>
+/**
+ * The query the official page redirects back with.
+ *
+ * `key` exists because the real page echoes the trace as `loginTraceID`, while
+ * the older shape is `login_trace_id`; both have to be admitted, and a missing
+ * trace has to be refused.
+ */
+const callbackQuery = (uid, trace = TRACE, key = 'login_trace_id') =>
   new URLSearchParams({
     scope: 'solo',
-    login_trace_id: trace,
+    [key]: trace,
     userJwt: JSON.stringify({
       Token: token(uid),
       RefreshToken: `route-refresh-${uid}`,
@@ -53,9 +60,17 @@ globalThis.fetch = async (url, options = {}) => {
   return new Response(JSON.stringify({ code: 0, data: {} }))
 }
 
-/** A fake webserver that keeps every registered route addressable. */
+/**
+ * A fake webserver that keeps every registered route addressable and replays the
+ * `webserver/request` waterfall in registration order.
+ *
+ * The callback is no longer a route — route admission refuses a cross-site
+ * navigation from the official site before any route is chosen — so the test
+ * has to drive the same waterfall the Host runs ahead of `handle`.
+ */
 function fakeWebServer() {
   const routes = new Map()
+  const listeners = []
   return {
     webServer: {
       getOrigin: () => 'http://127.0.0.1:65015',
@@ -66,6 +81,15 @@ function fakeWebServer() {
       },
     },
     routes,
+    listeners,
+    on(name, listener) {
+      assert.equal(name, 'webserver/request', 'only the request waterfall is subscribed to')
+      listeners.push(listener)
+      return () => {
+        const index = listeners.indexOf(listener)
+        if (index !== -1) listeners.splice(index, 1)
+      }
+    },
     /** The route a path resolves to, honouring exact-then-prefix matching. */
     match(path) {
       if (routes.has(path)) return routes.get(path)
@@ -105,12 +129,36 @@ function fakeRequest({ method = 'GET', url, headers = {}, body = '' }) {
   return stream
 }
 
-/** Invoke one registered route and return its recorded response. */
+/**
+ * Invoke whatever answers a path and return its recorded response.
+ *
+ * The Host runs the `webserver/request` waterfall BEFORE it looks at any route,
+ * and a listener that does not call `next()` ends the chain there. The fake
+ * replays exactly that order, so a callback that wrongly claims a path would
+ * shadow the route behind it.
+ */
 async function invoke(server, path, request) {
-  const route = server.match(path)
-  assert.ok(route, `no route matches ${path}`)
   const response = fakeResponse()
-  await route.handler(request, response)
+  let answered = false
+  for (const listener of [...server.listeners]) {
+    let advanced = false
+    await listener(request, response, async () => {
+      advanced = true
+    })
+    if (!advanced) {
+      answered = true
+      break
+    }
+  }
+  if (!answered) {
+    const route = server.match(path)
+    if (route === undefined) {
+      response.writeHead(404)
+      response.end('not found')
+    } else {
+      await route.handler(request, response)
+    }
+  }
   return response.record
 }
 
@@ -127,17 +175,17 @@ try {
     origin: server.webServer.getOrigin(),
   })
   const disposeRoutes = registerRoutes(server, flow, server.webServer.getOrigin)
-  const receive = (uid) => flow.receive(flow.session.token, callbackQuery(uid, flow.session.trace))
+  const receive = (uid) => flow.receive(callbackQuery(uid, flow.session.trace))
   const notifications = []
   flow.onSaved = async (saved) => {
     notifications.push(saved.account.accountId)
     throw new Error('Synthetic cache failure')
   }
 
-  // 1. Every route this bundle owns is registered, and only the callback is anonymous.
+  // 1. Every API route this bundle owns is registered and keeps the required
+  //    session; the callback is a waterfall listener, not a route.
   const paths = [...server.routes.keys()].sort()
   assert.deepEqual(paths, [
-    '/plugins/dsh-trae-suite/authorize',
     '/plugins/dsh-trae-suite/cancel',
     '/plugins/dsh-trae-suite/checkin',
     '/plugins/dsh-trae-suite/composer',
@@ -149,18 +197,34 @@ try {
     '/plugins/dsh-trae-suite/status',
     '/plugins/dsh-trae-suite/usage',
   ])
-  assert.equal(server.routes.get('/plugins/dsh-trae-suite/authorize').auth, 'anonymous')
-  for (const path of paths.filter((item) => item !== '/plugins/dsh-trae-suite/authorize'))
-    assert.equal(server.routes.get(path).auth, undefined, `${path} keeps the required session`)
+  for (const path of paths) assert.equal(server.routes.get(path).auth, undefined, `${path} keeps the required session`)
+  assert.equal(server.listeners.length, 1, 'exactly one request-waterfall listener: the callback')
+  assert.equal(server.routes.has('/authorize'), false, 'the callback is not an anonymous route any more')
+
+  // 1b. A path that is not the callback, or an authority that is not this
+  //     machine, is handed back to the Host untouched.
+  let result
+  for (const url of ['/authorize/extra', '/authorizes', '/']) {
+    result = await invoke(server, url, fakeRequest({ url }))
+    assert.equal(result.status, 404, `${url} must fall through to the Host`)
+  }
+  result = await invoke(
+    server,
+    '/authorize',
+    fakeRequest({ url: '/authorize', headers: { host: 'attacker.example' } }),
+  )
+  assert.equal(result.status, 404, 'a foreign authority is not this callback')
+  result = await invoke(server, '/plugins/dsh-trae-suite/status', fakeRequest({ url: '/plugins/dsh-trae-suite/status' }))
+  assert.equal(result.status, 200, 'the callback listener must not shadow a route it does not own')
 
   // 2. Status on a machine with no vault yet reports an empty list, not an error.
-  let result = await invoke(server, '/plugins/dsh-trae-suite/status', fakeRequest({ url: '/plugins/dsh-trae-suite/status' }))
+  result = await invoke(server, '/plugins/dsh-trae-suite/status', fakeRequest({ url: '/plugins/dsh-trae-suite/status' }))
   assert.equal(result.status, 200)
-  let body = JSON.parse(result.body)
-  assert.deepEqual(body.accounts, [])
-  assert.equal(body.messageKey, 'ready')
-  assert.equal(body.live, false)
-  assert.equal(body.authFile, resolve(vault))
+  const body0 = JSON.parse(result.body)
+  assert.deepEqual(body0.accounts, [])
+  assert.equal(body0.messageKey, 'ready')
+  assert.equal(body0.live, false)
+  assert.equal(body0.authFile, resolve(vault))
 
   // 3. A foreign Origin cannot drive the API even with a valid session.
   result = await invoke(
@@ -199,19 +263,31 @@ try {
   assert.ok(TRACE && TRACE.length > 10, 'the link carries a trace')
   const callbackUrl = new URL(authUrl.searchParams.get('auth_callback_url'))
   assert.equal(callbackUrl.origin, 'http://127.0.0.1:65015')
-  assert.match(callbackUrl.pathname, /^\/plugins\/dsh-trae-suite\/authorize\/[0-9a-f]{32}$/)
+  assert.equal(callbackUrl.pathname, '/authorize')
+  assert.equal(callbackUrl.search, '', 'the callback URL carries no query of its own')
+  assert.equal(authUrl.searchParams.get('auth_callback_url'), 'http://127.0.0.1:65015/authorize')
 
   // 5. Status now reports a live flow.
-  body = JSON.parse((await invoke(server, '/plugins/dsh-trae-suite/status', fakeRequest({ url: '/plugins/dsh-trae-suite/status' }))).body)
+  let body = JSON.parse((await invoke(server, '/plugins/dsh-trae-suite/status', fakeRequest({ url: '/plugins/dsh-trae-suite/status' }))).body)
   assert.equal(body.live, true)
 
-  // 6. A callback for a DIFFERENT flow token is refused and stages nothing.
-  result = await invoke(
-    server,
-    '/plugins/dsh-trae-suite/authorize/deadbeef',
-    fakeRequest({ url: `/plugins/dsh-trae-suite/authorize/deadbeef?${callbackQuery('X')}` }),
-  )
-  assert.equal(result.status, 409)
+  // 6. The path is fixed, so admission is the trace: a wrong one and a missing
+  //    one are both refused, and neither stages anything.
+  const noTrace = callbackQuery('X', 'dropped')
+  noTrace.delete('login_trace_id')
+  for (const query of [
+    callbackQuery('X', 'a-trace-from-an-older-attempt'),
+    callbackQuery('X', 'a-trace-from-an-older-attempt', 'state'),
+    noTrace,
+    new URLSearchParams(),
+  ]) {
+    result = await invoke(
+      server,
+      callbackUrl.pathname,
+      fakeRequest({ url: `${callbackUrl.pathname}?${query}` }),
+    )
+    assert.equal(result.status, 409)
+  }
   body = JSON.parse((await invoke(server, '/plugins/dsh-trae-suite/status', fakeRequest({ url: '/plugins/dsh-trae-suite/status' }))).body)
   assert.equal(body.pending, null)
 
@@ -224,7 +300,10 @@ try {
   result = await invoke(
     server,
     callbackUrl.pathname,
-    fakeRequest({ url: `${callbackUrl.pathname}?${callbackQuery('A')}`, headers: { origin: 'https://www.trae.cn' } }),
+    fakeRequest({
+      url: `${callbackUrl.pathname}?${callbackQuery('A', TRACE, 'loginTraceID')}`,
+      headers: { origin: 'https://www.trae.cn' },
+    }),
   )
   assert.equal(result.status, 200)
   assert.match(result.body, /回调已处理/)
@@ -368,16 +447,19 @@ try {
   await flow.start()
   assert.equal((await receive('B')).ok, true)
   const finalCommit = flow.save()
-  assert.equal(server.routes.size, 11)
+  assert.equal(server.routes.size, 10)
+  assert.equal(server.listeners.length, 1)
   disposeRoutes()
   assert.equal(server.routes.size, 0, 'disposal removes every route')
+  assert.equal(server.listeners.length, 0, 'disposal removes the callback listener')
   assert.equal(flow.live, false)
   assert.equal(flow.pending, undefined)
   assert.equal((await finalCommit).count, 2)
   assert.equal(flow.saving, false)
   assert.equal(notifications.length, 2)
   await assert.rejects(flow.start(), /停用/)
-  console.log('PASS: routes registered with the right admission, foreign Origin refused, link + trace contract,')
+  console.log('PASS: API routes registered with the right admission, callback answered from the request waterfall,')
+  console.log('      foreign authority and other paths fall through, foreign Origin refused, link + trace contract,')
   console.log('      wrong-token and replay callbacks refused, callback stages without writing, confirm writes once,')
   console.log('      late callbacks isolated, expiry clears pending, save is exclusive and independent of cache refresh,')
   console.log('      flow ends, non-loopback peers refused, PNA preflight answered.')

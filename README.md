@@ -16,7 +16,7 @@ another plugin's code.
 | **Usage** | Per-account balances from Trae and local daily/lifetime token counts from completed calls that reported usage. |
 | **Check-in** | Per-account daily claim, plus an optional daily automatic check-in. Trae's allowance is per DEVICE, so only one account per machine gets a reward each day. |
 | **Text-to-image** | `trae_draw_image` (model `seedream_5`), opt-in: ~8.8 credits per 1920x1920 image. Saves the picture to `trae-images/` in the session directory. |
-| **Authorization** | Generate the official link in the settings page, copy it, watch the callback, review the account, save it. |
+| **Authorization** | An in-app dialog generates the official link, copies it, listens for the callback, shows the verified account, and saves only on your confirmation. |
 
 ## Where it lives
 
@@ -29,21 +29,26 @@ another plugin's code.
 | **Automation** | Daily auto check-in, text-to-image, pool switch |
 | **Usage** | Per-account token counts, including today in the machine's time zone |
 
-The authorization flow stays above the tabs, because every tab depends on it.
+The page itself keeps only the status of the authorization flow. The flow runs
+in a dialog, so a link that is valid for ten minutes cannot scroll out of view.
 
 ### Adding an account
 
-1. Press **Generate authorization link**.
+1. Press **Generate authorization link**. The authorization dialog opens.
 2. Press **Copy link** and open it in another browser, profile, or private window
    on the same computer.
-3. Finish the sign-in on the official site. The page polls, so the verified
-   account appears by itself.
+3. Finish the sign-in on the official site. The dialog listens for the
+   callback, so the verified account appears by itself.
 4. Check the account name and UID, then press **Confirm and save**.
 5. The plugin refreshes the directory automatically for the active billing
    selection. If the refresh fails, check the status in **Models** and retry.
 
-The link is valid for 10 minutes and only ever exists on this page. It is not
-written to the conversation, the session log, or a plugin log.
+Closing the dialog — Escape, **Close**, or a click on the dimmed page — does not
+stop the authorization. The page then shows **Show authorization progress** to
+reopen it, and the dialog reopens by itself when the callback arrives.
+
+The link is valid for 10 minutes and is rendered only inside the dialog. It is
+not written to the conversation, the session log, or a plugin log.
 
 ### Using the features
 
@@ -134,6 +139,10 @@ Details — Trae clients, platforms, account kinds — are in
   a manual call. The adapter does not automatically replay a request after a
   network interruption, a risk restriction, output or a usage frame.
 - **A callback cannot save on its own** — the write needs a separate press.
+- **The callback path is fixed.** The official page matches the whole
+  `auth_callback_url` against `http://127.0.0.1:<port>/authorize`, so the
+  plugin answers that one root path and cannot use a per-flow path. See
+  [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md#the-authorization-callback-path).
 - **Credentials** are sent to Trae to authenticate requests, not returned in
   account summaries or sent to the image download URL.
 

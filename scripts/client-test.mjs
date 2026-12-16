@@ -215,7 +215,7 @@ assert.ok(styles.length > 0 && styles[0].includes('--dsw-alias-'), 'styles use t
 //
 //    THE STATE QUEUE IS IN SOURCE ORDER and must match the `useState` calls in
 //    `Page`: tab, status, link, busy, error, copied, now, refreshing, settings,
-//    usage, notice, query, onlyEnabled, pendingRow. A shift here silently feeds
+//    usage, notice, query, onlyEnabled, pendingRow, authOpen. A shift here silently feeds
 //    the wrong value to the wrong state (a status object as the tab name, say),
 //    so the helper takes NAMED inputs and builds the queue in one place.
 const Page = sections[0].component
@@ -235,9 +235,10 @@ const render = (overrides = {}) => {
     query: '',
     onlyEnabled: false,
     pendingRow: '',
+    authOpen: false,
     ...overrides,
   }
-  stateQueue = [o.tab, o.status, o.link, o.busy, o.error, o.copied, o.now, o.refreshing, o.settings, o.usage, o.notice, o.query, o.onlyEnabled, o.pendingRow]
+  stateQueue = [o.tab, o.status, o.link, o.busy, o.error, o.copied, o.now, o.refreshing, o.settings, o.usage, o.notice, o.query, o.onlyEnabled, o.pendingRow, o.authOpen]
   const tree = Page({ t: (key) => key, locale: 'zh' })
   assert.equal(tree.type, 'div')
   stateQueue = []
@@ -253,12 +254,30 @@ assert.ok(!unloaded.includes('noAccounts'), 'never asserts an empty file it has 
 assert.ok(render({ status: { authFile: 'C:/x.json', messageKey: 'ready', live: false, expired: false, saving: false, accounts: [], pending: null } }).includes('tca-page'))
 
 // Live: the link is shown, with the waiting indicator.
+// THE LINK LIVES IN THE DIALOG. The page keeps only a summary, so the link
+// cannot scroll out of view while it is still valid — which also means the
+// page itself never renders the URL while the dialog is closed.
 const liveRender = render({
   status: { authFile: 'C:/x.json', messageKey: 'waiting', live: true, expired: false, deadline: Date.now() + 540000, saving: false, accounts: [], pending: null },
   link: 'https://www.trae.cn/authorization?client_id=x',
+  authOpen: true,
 })
 assert.ok(liveRender.includes('www.trae.cn'), 'shows the generated link')
 assert.ok(liveRender.includes('tca-dot-live'), 'shows the live indicator')
+assert.ok(liveRender.includes('"role":"dialog"'), 'the flow is presented as a dialog')
+assert.ok(liveRender.includes('tca-modal-backdrop'), 'the dialog has its own backdrop')
+assert.ok(liveRender.includes('authListening'), 'the dialog says it is listening for the callback')
+assert.ok(liveRender.includes('copy'), 'the dialog offers to copy the link')
+
+// With the dialog closed the page keeps the state and a way back in, but not
+// the link: a URL that is still valid should not sit on a page nobody is watching.
+const liveClosed = render({
+  status: { authFile: 'C:/x.json', messageKey: 'waiting', live: true, expired: false, deadline: Date.now() + 540000, saving: false, accounts: [], pending: null },
+  link: 'https://www.trae.cn/authorization?client_id=x',
+})
+assert.ok(!liveClosed.includes('www.trae.cn'), 'a closed dialog leaves no link on the page')
+assert.ok(!liveClosed.includes('"role":"dialog"'), 'a closed dialog renders nothing')
+assert.ok(liveClosed.includes('authShowProgress'), 'the page still offers a way back to the flow')
 
 // Expired: the spent link is gone and the page says to generate again.
 const expiredRender = render({
@@ -288,6 +307,7 @@ const pendingRender = render({
     pending: { accountId: 'b'.repeat(24), accountName: 'demo2', userId: '2', expiresAtMs: Date.now() + 1e6 },
   },
   link: 'https://www.trae.cn/authorization?client_id=x',
+  authOpen: true,
 })
 assert.ok(pendingRender.includes('tca-pending'), 'renders the confirm box')
 assert.ok(pendingRender.includes('tca-pending-name'), 'gives the account name its own line')

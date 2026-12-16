@@ -24,15 +24,15 @@ import { join } from 'node:path'
 const origin = process.env.DSH_WEB_ORIGIN ?? 'http://127.0.0.1:65015'
 
 /**
- * The loopback session this script runs under.
+ * Ask the running Harness for a path, optionally the way the official site does.
  *
  * DSH's own routes require an authenticated peer, and a bare `fetch` from Node
- * has no cookie. Rather than forge one, this asks the plugin's own page flow for
- * the state it can read anonymously, which is enough to prove the routes are
- * mounted; the authenticated call is left to the browser and reported as such.
+ * has no cookie. Rather than forge one, this asks for the state it can read
+ * without one, which is enough to prove the routes are mounted; the
+ * authenticated call is left to the browser and reported as such.
  */
-async function probe(path) {
-  const response = await fetch(`${origin}${path}`, { redirect: 'manual' })
+async function probe(path, headers = {}) {
+  const response = await fetch(`${origin}${path}`, { redirect: 'manual', headers })
   const text = await response.text().catch(() => '')
   return { status: response.status, text }
 }
@@ -44,8 +44,19 @@ const status = await probe('/plugins/dsh-trae-suite/status')
 console.log(`status route: HTTP ${status.status} ${status.status === 401 ? '(requires a DSH session, as designed)' : ''}`)
 const refresh = await probe('/plugins/dsh-trae-suite/refresh-models')
 console.log(`refresh route: HTTP ${refresh.status} ${refresh.status === 401 ? '(requires a DSH session, as designed)' : ''}`)
-const callback = await probe('/plugins/dsh-trae-suite/authorize/probe')
-console.log(`callback route: HTTP ${callback.status} ${callback.status === 409 ? '(anonymous, flow check active)' : ''}`)
+const callback = await probe('/authorize')
+console.log(`callback: HTTP ${callback.status} ${callback.status === 409 ? '(answered before route admission, flow check active)' : ''}`)
+// 1b. The real case: the official site redirects the browser here cross-site.
+//     Route admission refuses that Origin, so a 403 here means the callback is
+//     being answered by a route and the website will show 「网络错误」 instead.
+const crossSite = await probe('/authorize', { origin: 'https://www.trae.cn' })
+const reached = crossSite.status === 409 || crossSite.text.includes('Trae 授权回调')
+console.log(`callback from https://www.trae.cn: HTTP ${crossSite.status} ${reached ? '(reached the plugin)' : '(BLOCKED before the plugin — the website will report a network error)'}`)
+const preflight = await fetch(`${origin}/authorize`, {
+  method: 'OPTIONS',
+  headers: { origin: 'https://www.trae.cn', 'access-control-request-method': 'GET' },
+})
+console.log(`PNA preflight: HTTP ${preflight.status} ${preflight.headers.get('access-control-allow-private-network') === 'true' ? '(allowed)' : '(not allowed)'}`)
 
 // 2. What the provider advertises, through the same modules the Host registered.
 const { resolveIdentity } = await import('../lib/identity.js')

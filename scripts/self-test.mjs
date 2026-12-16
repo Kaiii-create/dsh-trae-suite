@@ -231,13 +231,13 @@ try {
 
   // 21. The authorization URL points at the official site and carries this flow's trace.
   const url = new URL(
-    authorizationUrl('http://127.0.0.1:65015/plugins/dsh-trae-suite/authorize/abc', { machineId: 'm', deviceId: 'd' }, 'trace-1'),
+    authorizationUrl('http://127.0.0.1:65015/authorize', { machineId: 'm', deviceId: 'd' }, 'trace-1'),
   )
   assert.equal(url.origin, 'https://www.trae.cn')
   assert.equal(url.pathname, '/authorization')
   assert.equal(url.searchParams.get('client_id'), CLIENT_ID)
   assert.equal(url.searchParams.get('login_trace_id'), 'trace-1')
-  assert.equal(url.searchParams.get('auth_callback_url'), 'http://127.0.0.1:65015/plugins/dsh-trae-suite/authorize/abc')
+  assert.equal(url.searchParams.get('auth_callback_url'), 'http://127.0.0.1:65015/authorize')
   assert.equal(url.searchParams.get('device_id'), 'd')
 
   console.log('PASS: additive merge, in-place update by the sibling account key, exact backup, no BOM, torn/BOM refusal,')

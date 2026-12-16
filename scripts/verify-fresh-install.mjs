@@ -80,13 +80,29 @@ const { accountKey, resolveAuthFile } = await import('../lib/vault.js')
 const { CredentialStore } = await import('../lib/credentials.js')
 
 function mount() {
-  const routes = new Map(), injectors = new Map(), effects = [], events = [], tools = new Map()
+  const routes = new Map(), injectors = new Map(), effects = [], events = [], tools = new Map(), listeners = []
   const ctx = {
     effect: (start) => { effects.push(start()) },
     inject([service], start) {
       injectors.set(service, start)
       if (ctx[service]) start(ctx)
       return { dispose: () => injectors.delete(service) }
+    },
+    /**
+     * The `webserver/request` waterfall the callback answers from.
+     *
+     * The official site redirects the browser here cross-site, which route
+     * admission refuses before any route is chosen, so the callback cannot be a
+     * registered route. This replays the Host's own ordering: listeners first,
+     * and a listener that does not call `next()` ends the chain.
+     */
+    on(name, listener) {
+      assert.equal(name, 'webserver/request')
+      listeners.push(listener)
+      return () => {
+        const index = listeners.indexOf(listener)
+        if (index !== -1) listeners.splice(index, 1)
+      }
     },
     emit: (...args) => events.push(args),
     workingDirectory: { ensure: async () => workDir },
@@ -114,20 +130,33 @@ function mount() {
     return adapter
   }
   const api = async (path, body, expected = 200) => {
-    const callback = path.startsWith(ROUTE_CALLBACK + '/')
-    const route = routes.get(callback ? ROUTE_CALLBACK : `${ROUTE_BASE}/${path}`)
+    const callback = path === ROUTE_CALLBACK || path.startsWith(`${ROUTE_CALLBACK}?`)
     const req = Object.assign(Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []), {
-      method: body ? 'POST' : 'GET', url: callback ? path : route.path,
-      socket: { remoteAddress: '127.0.0.1' }, headers: { origin: callback ? 'https://www.trae.cn' : origin },
+      method: body ? 'POST' : 'GET', url: callback ? path : `${ROUTE_BASE}/${path}`,
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { origin: callback ? 'https://www.trae.cn' : origin, host: '127.0.0.1:65016' },
     })
     let status, text
-    await route.handler(req, { writeHead: (code) => { status = code }, end: (chunk) => { text = String(chunk) } })
-    if (status !== expected) assert.fail(`${route.path}: HTTP ${status} (expected ${expected}) ${!callback && status >= 400 ? JSON.parse(text).error : ''}`)
+    const res = { writeHead: (code) => { status = code }, end: (chunk) => { text = String(chunk) } }
+    // Listeners run before route selection, exactly as the Host dispatches.
+    let answered = false
+    for (const listener of [...listeners]) {
+      let advanced = false
+      await listener(req, res, async () => { advanced = true })
+      if (!advanced) { answered = true; break }
+    }
+    if (!answered) {
+      const route = routes.get(`${ROUTE_BASE}/${path}`)
+      assert.ok(route, `nothing answers ${path}`)
+      await route.handler(req, res)
+    }
+    if (status !== expected) assert.fail(`${path}: HTTP ${status} (expected ${expected}) ${!callback && status >= 400 ? JSON.parse(text).error : ''}`)
     if (!callback) return JSON.parse(text)
   }
   const dispose = () => {
     for (const end of effects.splice(0).reverse()) end?.()
     assert.equal(routes.size, 0)
+    assert.equal(listeners.length, 0, 'the callback listener is removed on teardown')
     assert.equal(tools.size, 0)
   }
   return { api, attach, dispose, events, tools }
@@ -155,8 +184,9 @@ try {
   // Drive the actual HTTP handlers. Only confirmation may persist or refresh.
   const link = new URL((await api('start', {})).url)
   const callback = new URL(link.searchParams.get('auth_callback_url'))
+  assert.equal(`${callback.origin}${callback.pathname}`, `${origin}/authorize`)
   const params = new URLSearchParams({
-    login_trace_id: link.searchParams.get('login_trace_id'),
+    loginTraceID: link.searchParams.get('login_trace_id'),
     userJwt: JSON.stringify({ Token: fixtureJwt('A'), RefreshToken: 'fixture-A' }),
     userInfo: JSON.stringify({ UserID: 'A', ScreenName: 'Demo A' }),
   })
