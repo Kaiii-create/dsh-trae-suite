@@ -68,7 +68,7 @@ node test/dsh-contract.mjs 0.3.0-rc.3   # one exact version
 node test/dsh-contract.mjs --json       # machine-readable report
 ```
 
-The weekly `dsh-compatibility` workflow runs it against the latest DSH; a red
+The daily `dsh-compatibility` workflow runs it against the latest DSH; a red
 run names the exact surface in `test/dsh-contract.mjs` that moved. A contract
 pass only proves the API shape exists — for a new DSH line also run the live
 checks.
@@ -160,7 +160,7 @@ until the contract and live checks pass and the range is widened).
 
 - CI: `.github/workflows/ci.yml` — on push to `main` and pull requests, Node 22
   and 24; syntax-checks every `lib/*.js` and runs `npm test`.
-- Compatibility: `.github/workflows/dsh-compatibility.yml` — every Monday
+- Compatibility: `.github/workflows/dsh-compatibility.yml` — every day
   03:17 UTC (and manual dispatch with a `versions` input) runs
   `node test/dsh-contract.mjs` against the latest published DSH (or the given
   versions). A failure names the changed surface in the job summary.

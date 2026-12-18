@@ -4,7 +4,7 @@ name: dsh-compatibility
 # breaks this plugin is noticed before a user reports it.
 #
 # Two triggers:
-#   - weekly, against the latest published DSH (catches a release that moved an
+#   - daily, against the latest published DSH (catches a release that moved an
 #     API the plugin depends on)
 #   - manual, with explicit versions, to check a candidate before widening
 #     `engines.dsh`
@@ -16,9 +16,9 @@ name: dsh-compatibility
 
 on:
   schedule:
-    # Mondays 03:17 UTC — off the hour so it does not queue behind the
+    # Every day 03:17 UTC — off the hour so it does not queue behind the
     # thousands of cron jobs GitHub runs at :00.
-    - cron: '17 3 * * 1'
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       versions:
