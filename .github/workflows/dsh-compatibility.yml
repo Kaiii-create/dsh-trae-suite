@@ -1,0 +1,83 @@
+name: dsh-compatibility
+
+# Runs the API contract check against real DSH releases, so a DSH change that
+# breaks this plugin is noticed before a user reports it.
+#
+# Two triggers:
+#   - weekly, against the latest published DSH (catches a release that moved an
+#     API the plugin depends on)
+#   - manual, with explicit versions, to check a candidate before widening
+#     `engines.dsh`
+#
+# A failure does not mean the plugin is broken for everyone: it means one of the
+# surfaces listed in test/dsh-contract.mjs changed. Read the failing surface name
+# in the job summary, then decide whether to adapt the plugin or narrow
+# `engines.dsh`.
+
+on:
+  schedule:
+    # Mondays 03:17 UTC — off the hour so it does not queue behind the
+    # thousands of cron jobs GitHub runs at :00.
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: 'Space-separated DSH versions to check (empty = latest)'
+        required: false
+        default: ''
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Contract check
+        id: contract
+        env:
+          VERSIONS: ${{ github.event.inputs.versions }}
+        run: |
+          if [ -z "$VERSIONS" ]; then
+            node test/dsh-contract.mjs --json > contract.json || echo "failed=1" >> "$GITHUB_OUTPUT"
+          else
+            node test/dsh-contract.mjs $VERSIONS --json > contract.json || echo "failed=1" >> "$GITHUB_OUTPUT"
+          fi
+          cat contract.json
+
+      - name: Summarise
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            if (!fs.existsSync("contract.json")) {
+              console.log("::warning::contract.json was not produced");
+              process.exit(0);
+            }
+            const report = JSON.parse(fs.readFileSync("contract.json", "utf8"));
+            const lines = ["## DSH API contract", "", "Declared `engines.dsh`: `" + report.declared + "`", ""];
+            for (const version of report.reports) {
+              lines.push("### DSH " + version.version, "");
+              lines.push("| surface | result | missing |", "|---|---|---|");
+              for (const row of version.results) {
+                lines.push("| " + row.surface + " | " + (row.ok ? "ok" : "**FAIL**") + " | " + (row.missing.join(", ") || "—") + " |");
+              }
+              lines.push("");
+            }
+            if (report.failures.length === 0) {
+              lines.push("**Contract satisfied.**");
+            } else {
+              lines.push("**" + report.failures.length + " failure(s) — the plugin needs attention.**");
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Fail when the contract broke
+        if: steps.contract.outputs.failed == '1'
+        run: |
+          echo "::error::A DSH API surface this plugin depends on changed. See the job summary for the exact surface, then either adapt the plugin or narrow engines.dsh."
+          exit 1

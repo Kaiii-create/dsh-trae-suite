@@ -59,6 +59,20 @@ CI (`ci.yml`) also runs `node --check` on every `lib/*.js`. Offline tests do
 not prove the Host actually loaded the built client bundle or that Trae's
 live pages still match.
 
+API contract (network; installs a real `@deepseek-ai/dsh` release in a temp
+directory and reads the published bundles):
+
+```powershell
+node test/dsh-contract.mjs              # latest DSH on npm
+node test/dsh-contract.mjs 0.3.0-rc.3   # one exact version
+node test/dsh-contract.mjs --json       # machine-readable report
+```
+
+The weekly `dsh-compatibility` workflow runs it against the latest DSH; a red
+run names the exact surface in `test/dsh-contract.mjs` that moved. A contract
+pass only proves the API shape exists — for a new DSH line also run the live
+checks.
+
 Live checks (network; the image one spends credits — do not run casually):
 
 ```powershell
@@ -81,11 +95,39 @@ node scripts/verify-image.mjs --go   # spends ~8.8 credits per image
 3. Run `npm test`, then the live checks above (the image one only when needed).
 4. Widen or adjust `engines.dsh` only after the above passes; record the new
    verified range in `package.json` and `docs/COMPATIBILITY.md`.
-5. Bump the version, commit, push a `vX.Y.Z` tag; CI publishes to npm.
-   Check the GitHub Actions `Publish` run and `npm view dsh-trae-suite version`.
+5. Bump the version and tag it: `npm version patch` (or `minor` / `major`) then
+   `git push --follow-tags`; the `release` workflow publishes to npm via
+   Trusted Publishing (OIDC). Check the `release` run and
+   `npm view dsh-trae-suite version`.
 6. If the live Trae authorization page changed (the dialog never receives a
    callback, or the site rejects the callback URL), inspect `lib/flow.js` and
    `docs/COMPATIBILITY.md#the-authorization-callback-path` first.
+7. For a new DSH line, first check the contract against the candidate version
+   (`node test/dsh-contract.mjs <version>`), then widen `engines.dsh` only
+   after the contract and live checks pass.
+
+### DSH contract surfaces
+
+`test/dsh-contract.mjs` reads the published bundles of a real DSH release and
+checks these surfaces:
+
+| Surface | What the check guards |
+|---|---|
+| `dsh-llm` adapter registration | `registerAdapter(providers, adapter)` exists |
+| `dsh-tools` registration | `tools.register(tool)` exists |
+| `dsh-host-webserver` | `webServer` service, `getOrigin()`, `register(route)`, `webserver/request` |
+| `dsh-working-directory` | `workingDirectory` service |
+| `dsh-attachment` | `attachments` service and `saveImages` |
+| `dsh-client-ui-renderer` | `slots` service: `inject` / `register` / `registerFactory` |
+| `dsh-client-locale` | `register` / `bind` / `getLocale` |
+| `dsh-client-ui-settings-general` | `settings.section` and `settings.section.icon` slots |
+| `dsh-client-ui-conversation` | `conversation.input.right` and `conversation.composer.dock` slots |
+| `dsh-client-modules` | `window.__ModuleLoader__.load` |
+
+If a check fails, the needle that moved is listed in
+`test/dsh-contract.mjs`; inspect the new DSH bundle, then adapt the plugin or
+narrow `engines.dsh` (currently `< 0.4.0`, so a 0.4.0 release is out of range
+until the contract and live checks pass and the range is widened).
 
 ### Pitfalls that have already cost time
 
@@ -117,33 +159,38 @@ node scripts/verify-image.mjs --go   # spends ~8.8 credits per image
 ## Release and publish flow (automated)
 
 - CI: `.github/workflows/ci.yml` — on push to `main` and pull requests, Node 22
-  and 24.
-- Release: `.github/workflows/release.yml` — on every push to `main` (or manual
-  dispatch). It runs `npm ci`, `npm test`, then `npx semantic-release`
-  (semantic-release 25, config in `.releaserc.json`). Release tooling is
-  **devDependencies only**; the published package still has no runtime
-  dependencies.
-- Versioning follows conventional commits on `main`: `fix:`/`perf:` → patch,
-  `feat:` → minor, `BREAKING CHANGE:` footer → major, other types
-  (`docs:`, `ci:`, `chore:`, `build:`, `refactor:`, `test:`) → no release.
-  semantic-release updates `package.json`, `package-lock.json` and
-  `CHANGELOG.md`, commits them back with `[skip ci]`, creates the tag and
-  GitHub Release, and publishes to npm with provenance.
-- Publish: `.github/workflows/publish.yml` — on pushed `v*` tags (or manual
-  dispatch), kept as a manual fallback: it checks tag == `package.json`
-  version, runs `npm test`, then `npm publish --access public --provenance`.
-  A tag pushed by the semantic-release job uses `GITHUB_TOKEN`, whose events do
-  not trigger other workflows, so releases are not published twice.
-- The npm token lives **only** in the GitHub repository secret `NPM_TOKEN`
-  (set via `gh secret set NPM_TOKEN --repo Kaiii-create/dsh-trae-suite`).
-  Never commit a token or `.npmrc` with credentials. The local `.npmrc` is
-  machine-local and not part of the repository.
-- Breaking changes (DSH minor range bumps, changed Trae flows) require a live
-  check before merging to `main`, because a merge can publish immediately.
-  If a release turns out broken, publish a fix commit (`fix:`) or revert.
+  and 24; syntax-checks every `lib/*.js` and runs `npm test`.
+- Compatibility: `.github/workflows/dsh-compatibility.yml` — every Monday
+  03:17 UTC (and manual dispatch with a `versions` input) runs
+  `node test/dsh-contract.mjs` against the latest published DSH (or the given
+  versions). A failure names the changed surface in the job summary.
+- Release: `.github/workflows/release.yml` — triggered by a pushed `v*` tag. It
+  checks tag == `package.json` version, runs syntax checks and `npm test`, then
+  `npm publish --access public` using **npm Trusted Publishing (OIDC)**; there
+  is no long-lived npm token in the repository, and provenance is recorded
+  automatically.
+- Trusted Publishing needs a one-time setup on npmjs.com:
+  package `dsh-trae-suite` → Settings → Trusted Publisher → GitHub Actions,
+  repository `Kaiii-create/dsh-trae-suite`, workflow `release.yml`; or run
+  once as the package owner:
+  `npm trust github dsh-trae-suite --file release.yml --repo Kaiii-create/dsh-trae-suite --allow-publish --allow-stage-publish`.
+  After that, routine releases need no configuration change.
+- Release steps:
+
+  ```powershell
+  npm version patch   # or minor / major: bumps package.json, commits, tags vX.Y.Z
+  git push --follow-tags
+  ```
+
+  Watch the `release` workflow run, then verify with
+  `npm view dsh-trae-suite version` and `npm view dsh-trae-suite dist-tags`.
+- The published file set comes from the `files` field in `package.json`; check
+  `npm pack --dry-run` when adding a new top-level directory.
+- Breaking changes (DSH compatibility range bumps, changed Trae flows) are
+  checked manually with `npm test`, `test/dsh-contract.mjs` and the live checks
+  before tagging; a tag publish is immediate and has no pre-merge guard.
 - Anyone may open a PR or fork; only a maintainer merges to `main` and pushes
-  tags. Secrets are not available to workflows from fork PRs; only trusted
-  collaborators should have write access to the repository.
+  tags. Only trusted collaborators should have write access to the repository.
 
 ## Community plugin market
 

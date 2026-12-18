@@ -183,25 +183,21 @@ MIT
 ## Maintenance and releases
 
 Every push to `main` and every pull request runs the offline test suites in
-GitHub Actions (`CI`). Releases are automatic on `main` via semantic-release
-(`Release` workflow): after the tests pass, the next version is derived from
-conventional commit messages, `package.json` and `CHANGELOG.md` are updated, a
-`vX.Y.Z` tag and GitHub Release are created, and the package is published to
-npm (with provenance) using the repository secret `NPM_TOKEN`.
+GitHub Actions (`CI`). Once a week, the `dsh-compatibility` workflow runs the
+DSH API contract check (`node test/dsh-contract.mjs`) against the latest
+published DSH, so a DSH change that moves an API this plugin relies on is
+reported before users hit it.
 
-| Commit prefix | Version bump |
-|---|---|
-| `fix:` / `perf:` | patch (`0.2.x`) |
-| `feat:` | minor (`0.x.0`) |
-| `BREAKING CHANGE:` footer | major (`x.0.0`) |
-| `docs:` `ci:` `chore:` `build:` `refactor:` `test:` | no release |
+Releases are published from a version tag with npm Trusted Publishing (OIDC):
+the `release` workflow checks that the tag matches `package.json`, runs the
+offline checks and `npm publish --access public` with provenance — no
+long-lived npm token is stored in the repository.
 
-Because a release can go out right after a push, breaking changes (for example
-a new DSH compatibility range or a changed Trae authorization flow) must be
-validated live before they reach `main`. The manual fallback remains: push a
-`vX.Y.Z` tag whose version is not yet on npm and the `Publish` workflow runs
-the tests and publishes it.
+```sh
+npm version patch        # or minor / major — bumps, commits, tags
+git push --follow-tags   # release workflow publishes it
+```
 
-The maintainer handbook — architecture, upgrade checklist, live checks, known
-pitfalls and market/catalog mechanics — is in
-[docs/MAINTAINER.md](docs/MAINTAINER.md).
+The maintainer handbook — architecture, upgrade checklist, live checks, DSH
+contract surfaces, trusted-publishing setup and market/catalog mechanics — is
+in [docs/MAINTAINER.md](docs/MAINTAINER.md).

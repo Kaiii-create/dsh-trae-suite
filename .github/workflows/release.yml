@@ -1,35 +1,53 @@
-name: Release
+name: release
+
+# Publishes to npm when a version tag is pushed.
+#
+#   npm version patch          # bumps package.json, commits, creates v0.2.1
+#   git push --follow-tags     # this workflow publishes it
+#
+# Uses npm Trusted Publishing (OIDC) instead of a token, so there is no
+# long-lived secret in the repository. Trusted Publishing requires a one-time
+# setup on npmjs.com: package -> Settings -> Trusted Publisher -> GitHub Actions,
+# with repository `Kaiii-create/dsh-trae-suite` and workflow `release.yml`
+# (or `npm trust github dsh-trae-suite --file release.yml --repo
+# Kaiii-create/dsh-trae-suite --allow-publish --allow-stage-publish`).
 
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
-  id-token: write
+    tags:
+      - 'v*'
 
 jobs:
-  release:
+  publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # required for OIDC trusted publishing
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      - name: Install release tooling
-        run: npm ci
-      - name: Offline tests
-        run: npm test
-      - name: Semantic release
-        run: npx semantic-release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Show toolchain versions
+        run: node --version && npm --version
+
+      - name: Verify the tag matches package.json
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          PKG=$(node -p "require('./package.json').version")
+          if [ "$TAG" != "$PKG" ]; then
+            echo "::error::tag v$TAG does not match package.json $PKG"
+            exit 1
+          fi
+          echo "publishing $PKG"
+
+      - name: Gate on the offline checks
+        run: |
+          for f in lib/*.js; do node --check "$f"; done
+          npm test
+
+      - name: Publish
+        run: npm publish --access public
