@@ -1,6 +1,6 @@
 {
   "name": "dsh-trae-suite",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Trae CN models, account pool, daily check-in, text-to-image and usage for DeepSeek Harness, with in-app authorization. Self-contained.",
   "type": "module",
   "exports": {
