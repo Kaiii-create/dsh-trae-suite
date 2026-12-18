@@ -1,5 +1,7 @@
 # dsh-trae-suite
 
+[![CI](https://github.com/Kaiii-create/dsh-trae-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/Kaiii-create/dsh-trae-suite/actions/workflows/ci.yml)
+
 Trae CN models and account management for DeepSeek Harness — **self-contained**.
 Install this one plugin and you get the whole Trae experience: models in the
 model picker, an account pool, daily check-in, text-to-image, usage, and
@@ -177,3 +179,20 @@ node scripts/verify-image.mjs --go   # one real image (~8.8 credits)
 ## Licence
 
 MIT
+
+## Maintenance and releases
+
+Every push to `main` and every pull request runs the offline test suites in
+GitHub Actions (`CI`). A release is published by pushing a version tag:
+
+```powershell
+npm version 0.2.1 --no-git-tag-version   # edit package.json first
+git commit -am "release: 0.2.1"
+git tag v0.2.1
+git push origin main --tags
+```
+
+Pushing `vX.Y.Z` starts the `Publish` workflow: it checks that the tag matches
+`package.json`, runs the tests again, then publishes to npm (with provenance)
+using the repository secret `NPM_TOKEN`. No local publish is needed. A tag can
+also be re-run from the Actions tab.
