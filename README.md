@@ -183,19 +183,24 @@ MIT
 ## Maintenance and releases
 
 Every push to `main` and every pull request runs the offline test suites in
-GitHub Actions (`CI`). A release is published by pushing a version tag:
+GitHub Actions (`CI`). Releases are automatic on `main` via semantic-release
+(`Release` workflow): after the tests pass, the next version is derived from
+conventional commit messages, `package.json` and `CHANGELOG.md` are updated, a
+`vX.Y.Z` tag and GitHub Release are created, and the package is published to
+npm (with provenance) using the repository secret `NPM_TOKEN`.
 
-```powershell
-npm version 0.2.1 --no-git-tag-version   # edit package.json first
-git commit -am "release: 0.2.1"
-git tag v0.2.1
-git push origin main --tags
-```
+| Commit prefix | Version bump |
+|---|---|
+| `fix:` / `perf:` | patch (`0.2.x`) |
+| `feat:` | minor (`0.x.0`) |
+| `BREAKING CHANGE:` footer | major (`x.0.0`) |
+| `docs:` `ci:` `chore:` `build:` `refactor:` `test:` | no release |
 
-Pushing `vX.Y.Z` starts the `Publish` workflow: it checks that the tag matches
-`package.json`, runs the tests again, then publishes to npm (with provenance)
-using the repository secret `NPM_TOKEN`. No local publish is needed. A tag can
-also be re-run from the Actions tab.
+Because a release can go out right after a push, breaking changes (for example
+a new DSH compatibility range or a changed Trae authorization flow) must be
+validated live before they reach `main`. The manual fallback remains: push a
+`vX.Y.Z` tag whose version is not yet on npm and the `Publish` workflow runs
+the tests and publishes it.
 
 The maintainer handbook — architecture, upgrade checklist, live checks, known
 pitfalls and market/catalog mechanics — is in

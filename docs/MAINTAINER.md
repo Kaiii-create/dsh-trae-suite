@@ -114,19 +114,33 @@ node scripts/verify-image.mjs --go   # spends ~8.8 credits per image
 - The account pool is off by default and changes who is billed; auto check-in
   and text-to-image are opt-in. Don't flip defaults casually.
 
-## Release and publish flow
+## Release and publish flow (automated)
 
-- CI: `.github/workflows/ci.yml` — on push to `main` and pull requests.
+- CI: `.github/workflows/ci.yml` — on push to `main` and pull requests, Node 22
+  and 24.
+- Release: `.github/workflows/release.yml` — on every push to `main` (or manual
+  dispatch). It runs `npm ci`, `npm test`, then `npx semantic-release`
+  (semantic-release 25, config in `.releaserc.json`). Release tooling is
+  **devDependencies only**; the published package still has no runtime
+  dependencies.
+- Versioning follows conventional commits on `main`: `fix:`/`perf:` → patch,
+  `feat:` → minor, `BREAKING CHANGE:` footer → major, other types
+  (`docs:`, `ci:`, `chore:`, `build:`, `refactor:`, `test:`) → no release.
+  semantic-release updates `package.json`, `package-lock.json` and
+  `CHANGELOG.md`, commits them back with `[skip ci]`, creates the tag and
+  GitHub Release, and publishes to npm with provenance.
 - Publish: `.github/workflows/publish.yml` — on pushed `v*` tags (or manual
-  dispatch). It checks tag == `package.json` version, runs `npm test`, then
-  `npm publish --access public --provenance`.
+  dispatch), kept as a manual fallback: it checks tag == `package.json`
+  version, runs `npm test`, then `npm publish --access public --provenance`.
+  A tag pushed by the semantic-release job uses `GITHUB_TOKEN`, whose events do
+  not trigger other workflows, so releases are not published twice.
 - The npm token lives **only** in the GitHub repository secret `NPM_TOKEN`
   (set via `gh secret set NPM_TOKEN --repo Kaiii-create/dsh-trae-suite`).
   Never commit a token or `.npmrc` with credentials. The local `.npmrc` is
   machine-local and not part of the repository.
-- Normal release: edit `package.json` version → commit → `git tag vX.Y.Z` →
-  `git push origin main --tags`. Do not publish manually unless the workflow
-  is broken.
+- Breaking changes (DSH minor range bumps, changed Trae flows) require a live
+  check before merging to `main`, because a merge can publish immediately.
+  If a release turns out broken, publish a fix commit (`fix:`) or revert.
 - Anyone may open a PR or fork; only a maintainer merges to `main` and pushes
   tags. Secrets are not available to workflows from fork PRs; only trusted
   collaborators should have write access to the repository.
