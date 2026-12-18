@@ -196,3 +196,7 @@ Pushing `vX.Y.Z` starts the `Publish` workflow: it checks that the tag matches
 `package.json`, runs the tests again, then publishes to npm (with provenance)
 using the repository secret `NPM_TOKEN`. No local publish is needed. A tag can
 also be re-run from the Actions tab.
+
+The maintainer handbook — architecture, upgrade checklist, live checks, known
+pitfalls and market/catalog mechanics — is in
+[docs/MAINTAINER.md](docs/MAINTAINER.md).
