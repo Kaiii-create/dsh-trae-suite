@@ -1,19 +1,15 @@
 #!/usr/bin/env node
 /**
- * Prove the provider works THROUGH DSH, not just beside it.
+ * Probe the registered adapter protocol once; this does not prove Host wiring.
  *
  * The earlier live test drove the adapter directly. That proves the protocol but
  * not the wiring: the Host could register an adapter that the model picker never
  * reaches, or resolve a route whose stream the Agent never calls.
  *
- * This script asks the running Harness to do the work. It is a client of the
- * same HTTP surface the page uses, so it exercises the real path:
+ * The model turn is run by a local adapter instance. The preceding requests
+ * only check DSH route admission; they do not send a model turn through Host.
  *
- *   settings page -> Host route -> llm service -> registered adapter -> Trae
- *
- * It needs the session cookie DSH issues to its own page, which this script
- * obtains from the loopback API the same way the UI does. Nothing here reads or
- * prints a token.
+ * Nothing here prints a token or request/response body.
  *
  *   node scripts/verify-through-dsh.mjs
  */
@@ -72,17 +68,32 @@ const { identity } = await resolveIdentity()
 const current = await store.current()
 const roster = { models: [] }
 if (current !== undefined) roster.models = (await readRoster({ credential: current, identity })).models
-const adapter = createAdapter({ roster, credentialOf: () => store.current(), identityOf: async () => identity })
+const fetchImpl = async (input, init) => {
+  const response = await fetch(input, init)
+  const path = new URL(input).pathname
+  const route = path.endsWith('/create_agent_task') ? 'task' : 'other'
+  if (route !== 'other') console.log(`[upstream] ${init?.method ?? 'GET'} ${route} HTTP ${response.status} ${response.headers.get('content-type') ?? 'unknown'}`)
+  return response
+}
+const adapter = createAdapter({
+  roster,
+  credentialOf: () => store.current(),
+  identityOf: async () => identity,
+  fetchImpl,
+  provider: 'trae',
+})
 const models = await adapter.listModels()
 console.log(`\nprovider advertises: ${models.length} models`)
 
-// 3. One real turn, streamed through the adapter exactly as the Agent would.
+// 3. One real turn through the production encrypted task route (not Host wiring).
 if (models.length === 0) {
   console.log('VERDICT: no models; authorize an account first.')
   process.exit(2)
 }
-const model = models.find((row) => row.id === 'glm-5.3-flash')?.id ?? models[0].id
-console.log(`\nstreaming ${model} through the adapter the Host registered…`)
+const modelRow = models.find((row) => row.id === 'deepseek-v4.1-flash') ?? models[0]
+const model = modelRow.id
+console.log(`\nrunning one direct adapter probe with ${model}…`)
+console.log('transport: encrypted create_agent_task')
 let text = ''
 let finish
 const controller = new AbortController()
@@ -91,7 +102,7 @@ try {
   for await (const chunk of adapter.stream({
     provider: 'trae',
     model,
-    messages: [{ role: 'user', content: [{ type: 'text', text: '只回答两个字：收到' }] }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: '只输出ok' }] }],
     signal: controller.signal,
   })) {
     if (chunk.type === 'text-delta') text += chunk.text
@@ -103,16 +114,15 @@ try {
 } finally {
   clearTimeout(timer)
 }
-console.log(`text: ${text.slice(0, 200)}`)
-console.log(`finish: ${JSON.stringify(finish)}`)
+console.log(`response: ${text.trim().toLowerCase() === 'ok' ? 'ok' : `non-ok (chars=${text.trim().length})`}`)
+console.log(`finish: ${finish?.kind ?? 'none'}${finish?.kind === 'error' ? `/${finish.failure?.code ?? 'unknown'}${finish.failure?.status ? ` status=${finish.failure.status}` : ''}` : ''}`)
 
 if (finish?.kind === 'error') {
-  console.log(`\nVERDICT: the adapter reported ${finish.failure.code}: ${finish.failure.message}`)
+  console.log(`\nVERDICT: the adapter reported ${finish.failure.code}${finish.failure.status ? ` (HTTP ${finish.failure.status})` : ''}`)
   process.exit(3)
 }
 if (text === '') {
   console.log('\nVERDICT: no text — the model answered with reasoning only or was throttled.')
   process.exit(4)
 }
-console.log('\nVERDICT: routes mounted, provider advertises the roster, and a real turn streamed.')
-console.log('The browser-side call (settings page -> Host) needs a DSH session; verify it in the page.')
+console.log('\nVERDICT: the direct adapter probe streamed text; Host registration/wiring remains unverified.')

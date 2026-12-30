@@ -152,6 +152,9 @@ const roster = [
   // A rate limit IS temporary and expires.
   assert.equal(exclusionOf({ outcome: 'rate-limited', atMs: now }, now).kind, 'rate-limited')
   assert.equal(exclusionOf({ outcome: 'rate-limited', atMs: now }, now + 120_000), undefined)
+  assert.equal(exclusionOf({ outcome: 'rate-limited', atMs: now, modelId: 'deepseek-v4.1-flash' }, now, 'glm-5.3-flash'), undefined,
+    'a model-specific rate limit must not exclude the account for another model')
+  assert.equal(exclusionOf({ outcome: 'rate-limited', atMs: now, modelId: 'deepseek-v4.1-flash' }, now, 'deepseek-v4.1-flash').kind, 'rate-limited')
 
   // Ranking: usable first, then expiring credit first, then total.
   const ranked = rankPool(

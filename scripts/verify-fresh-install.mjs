@@ -13,7 +13,7 @@ const vault = join(folder, '.trae-auth.cn.json')
 const origin = 'http://127.0.0.1:65016'
 const model = 'glm-5.3-flash'
 const unexpected = []
-let directoryReads = 0, balanceReads = 0, generations = 0, claims = 0
+let directoryReads = 0, balanceReads = 0, generations = 0, claims = 0, taskCalls = 0
 let mode = 'normal', emptyChat = false, validImage = true, workDir
 let blockImageSave = false, blockedName
 let batchStart, releaseBatch, beginClaim, finishClaim
@@ -46,10 +46,13 @@ globalThis.fetch = async (url, init) => {
     const rows = mode === 'outage' ? [] : [{ config_name: model, display_config: { display_name: 'GLM Flash' } }]
     return Response.json({ config_info_list: rows })
   }
-  if (pathname.endsWith('/llm_utils_chat')) {
+  if (pathname.endsWith('/create_agent_task')) {
+    taskCalls++
     chats.push(init.headers['X-Ide-Token'])
     const output = emptyChat ? '' : 'ok'
-    return new Response(`event:output\ndata:{"response":"${output}"}\n\nevent:token_usage\ndata:{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}\n\nevent:done\ndata:{"finish_reason":"stop"}\n\n`)
+    return new Response(`event:message\ndata:{"response":"${output}"}\n\nevent:token_usage\ndata:{"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\nevent:turn_completion\ndata:{"finish_reason":"stop"}\n\n`, {
+      headers: { 'content-type': 'text/event-stream' },
+    })
   }
   if (pathname.endsWith('/tool_text_to_image')) {
     generations++
@@ -235,11 +238,13 @@ try {
   assert.equal(composer.accounts.find((row) => row.accountId === a).inPool, false)
   for await (const chunk of call.stream(input)) if (chunk.type === 'finish') { assert.equal(chunk.reason.kind, 'stop'); break }
   assert.deepEqual(chats, [rowB.accessToken])
+  assert.equal(taskCalls, 1)
   assert.equal((await api('usage')).accounts.find((row) => row.accountId === b).tokens.today.totalTokens, 5)
   emptyChat = true
   assert.equal((await act({ action: 'test', accountId: a })).tested, false)
   assert.equal(chats.length, 2)
   assert.equal(chats.at(-1), rowA.accessToken)
+  assert.equal(taskCalls, 2)
 
   // Reads must not silently use yesterday's binding after a corrupted edit.
   const file = prefsPathOf(folder)

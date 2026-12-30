@@ -12,7 +12,7 @@ another plugin's code.
 
 | Feature | What it does |
 |---|---|
-| **Models** | Reuses the last valid directory during startup and refreshes it in the background. Streams native DSH responses, including tool calls. |
+| **Models** | Reuses the last valid directory during startup and refreshes it in the background. Streams text and reasoning through Trae's encrypted task API. DSH tool-schema forwarding is not yet verified. |
 | **Model selection** | Defaults to up to 8 common models from the available directory. Select your own set in settings. If all selected IDs disappear, the common set is offered again. |
 | **Account pool** | Off by default. Automatic mode may switch only on specific account refusals before output or usage, up to 3 distinct accounts per adapter call. Manual mode never switches on failure. |
 | **Usage** | Per-account balances from Trae and local daily/lifetime token counts from completed calls that reported usage. |
@@ -90,10 +90,13 @@ What a fresh install looks like:
 ```text
 DSH agent
   -> llm service -> registered `trae` adapter
-  -> POST trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat
-  -> SSE frames (event:output / event:error / event:done)
+  -> encrypted POST trae-api-cn.mchost.guru/api/agent/v3/create_agent_task
+  -> SSE frames (event:thought / event:message / event:token_usage / event:turn_completion)
   -> StreamChunk  (text-delta, reasoning-delta, tool-call-delta, block-end, finish)
 ```
+
+The task request follows Trae CN 3.4.x's AES-GCM envelope and admission headers.
+The older `llm_utils_chat` route is not used for chat.
 
 The directory (`/api/ide/v1/get_detail_param`) is read across every SOLO function
 group, because a model is only callable through the function that lists it. The
@@ -121,7 +124,7 @@ per turn come from Trae's own `token_usage` stream frame — exact, not estimate
 
 ## Compatibility
 
-Declared in `engines.dsh` as `>=0.3.0-rc.2 <0.4.0`: a runtime outside the range
+Declared in `engines.dsh` as `>=0.3.0-rc.2 <0.5.0`: a runtime outside the range
 is refused at install with the reason, rather than loading and failing later.
 Details — Trae clients, platforms, account kinds — are in
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
@@ -154,7 +157,7 @@ Details — Trae clients, platforms, account kinds — are in
 npm test
 ```
 
-Six offline suites in the source checkout (tested with Node 24). Synthetic
+Seven offline suites in the source checkout (tested with Node 24). Synthetic
 accounts and mocked services only; this is not a live DSH cold-start test:
 
 | Suite | Covers |
@@ -162,7 +165,8 @@ accounts and mocked services only; this is not a live DSH cold-start test:
 | `scripts/self-test.mjs` | credential merge, locking, atomic write, no BOM, torn-file refusal |
 | `scripts/route-test.mjs` | every HTTP route, admission rules, the full authorization flow |
 | `scripts/client-test.mjs` | the settings page loads, registers, renders every state and tab |
-| `scripts/provider-test.mjs` | device-id selection, request shaping, SSE decoding, tool-call folding, the adapter contract |
+| `scripts/provider-test.mjs` | device identity, SSE decoding, refusal handling, tool-call folding, the adapter contract |
+| `scripts/agent-task-test.mjs` | encrypted task request, headers, user-derived device id and task SSE events |
 | `scripts/features-test.mjs` | preferences, model selection, pool ranking, usage parsing, image guards |
 | `scripts/verify-fresh-install.mjs` | simulated Host lifecycle, first authorization, directory outage, billing, claims, image preflight and teardown |
 
@@ -171,7 +175,7 @@ Live checks (these do use the network; image generation spends credit):
 ```powershell
 node scripts/verify-provider.mjs     # what the provider advertises
 node scripts/verify-through-dsh.mjs  # real adapter turn; not proof of Host routing
-node scripts/verify-tools.mjs        # a real tool call and its round-trip
+ # Tool-schema forwarding is not verified for create_agent_task; do not run the old probe.
 node scripts/verify-usage-all.mjs    # balances + check-in state (read-only)
 node scripts/verify-image.mjs --go   # one real image (~8.8 credits)
 ```

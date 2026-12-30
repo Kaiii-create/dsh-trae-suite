@@ -18,7 +18,7 @@
 import assert from 'node:assert/strict'
 
 import { canonicalDeviceCenterEntry, normalizeVersionCode, VERSION_CODE_FALLBACK, buildHeaders } from '../lib/identity.js'
-import { buildRequestBody, decodeFrame, FrameSplitter, StreamFolder, TraeStreamError, refusalOf, ACCOUNT_FAILURES } from '../lib/protocol-solo.js'
+import { decodeFrame, FrameSplitter, StreamFolder, TraeStreamError, refusalOf, ACCOUNT_FAILURES } from '../lib/protocol-solo.js'
 import { toModel, isChatModel } from '../lib/directory.js'
 import { createAdapter } from '../lib/adapter.js'
 
@@ -63,50 +63,6 @@ import { createAdapter } from '../lib/adapter.js'
   assert.equal(headers['x-device-id'], 'd')
   assert.equal(headers['x-app-version-code'], VERSION_CODE_FALLBACK)
   assert.match(headers['x-flow-traceparent'], /^04-[0-9a-f]{32}-[0-9a-f]{16}-01$/)
-}
-//#endregion
-
-//#region request body
-{
-  // A string content becomes a text part; the gateway refuses anything else.
-  const body = buildRequestBody({
-    model: 'glm-5.3-flash',
-    function: 'solo_work_remote',
-    messages: [{ role: 'developer', content: 'be terse' }, { role: 'user', content: 'hi' }],
-  })
-  assert.equal(body.model, 'glm-5.3-flash')
-  assert.equal(body.config_name, 'glm-5.3-flash')
-  assert.equal(body.function, 'solo_work_remote')
-  assert.equal(body.stream, true)
-  assert.equal(body.messages[0].role, 'system', 'developer is rewritten to system')
-  assert.deepEqual(body.messages[0].content, [{ type: 'text', text: 'be terse' }])
-  assert.deepEqual(body.messages[1].content, [{ type: 'text', text: 'hi' }])
-
-  // A model with no channel cannot be called, and guessing one is the 4011 trap.
-  assert.throws(() => buildRequestBody({ model: 'x', messages: [] }), /channel/)
-  assert.throws(() => buildRequestBody({ messages: [] }), /model/)
-
-  // Tool schemas: parameters must be a STRING holding the schema.
-  const withTools = buildRequestBody({
-    model: 'm',
-    function: 'f',
-    messages: [],
-    tools: [{ type: 'function', function: { name: 'read', description: 'r', parameters: { type: 'object', properties: {} } } }],
-  })
-  assert.equal(typeof withTools.tools[0].function.parameters, 'string')
-  assert.deepEqual(JSON.parse(withTools.tools[0].function.parameters), { type: 'object', properties: {} })
-
-  // An assistant tool call is re-spelled the way Trae writes it.
-  const assistant = buildRequestBody({
-    model: 'm',
-    function: 'f',
-    messages: [{ role: 'assistant', content: 'ok', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: '{}' } }] }],
-  })
-  assert.equal(assistant.messages[0].tool_calls[0].function_call.name, 'read')
-  assert.equal(assistant.messages[0].tool_calls[0].function, undefined)
-
-  // A tool result without an id would be unattributable.
-  assert.throws(() => buildRequestBody({ model: 'm', function: 'f', messages: [{ role: 'tool', content: 'x' }] }), /tool_call_id/)
 }
 //#endregion
 
@@ -220,6 +176,7 @@ import { createAdapter } from '../lib/adapter.js'
     config_name: 'glm-5.3-flash',
     display_config: { display_name: 'GLM-5.3-Flash', multimodal: true },
     context_window_tokens: { dev: 200000 },
+    reasoning_effort_config: { support_thinking: true, options: ['light', 'high', 'extra_high'], default_level: 'extra_high' },
     display_contact_config: JSON.stringify({ consumption_rate: { enable: true, data: { rate: 0.08 } } }),
   }
   const model = toModel(row, 'solo_work_remote')
@@ -229,6 +186,11 @@ import { createAdapter } from '../lib/adapter.js'
   assert.equal(model.contextWindow, 200000)
   assert.equal(model.creditMultiplier, 0.08)
   assert.equal(model.multimodal, true)
+  assert.deepEqual(model.reasoning, { options: ['light', 'high', 'extra_high'], default: 'extra_high' })
+  const infoAdapter = createAdapter({ roster: { models: [model] }, credentialOf: async () => ({ accessToken: 't', userId: 'u' }), identityOf: async () => ({ machineId: 'm', platform: 'win32' }) })
+  const info = await infoAdapter.resolveModel('trae', 'glm-5.3-flash')
+  assert.deepEqual(info.reasoning.efforts.map((effort) => effort.id), ['light', 'high', 'extra_high'])
+  assert.equal(info.reasoning.defaultEffort, 'extra_high')
 
   // A row with no display name falls back to its id rather than rendering blank.
   assert.equal(toModel({ config_name: 'x' }, 'f').name, 'x')
@@ -293,7 +255,8 @@ import { createAdapter } from '../lib/adapter.js'
   /** Collect every chunk of one stream. */
   const collect = async (adapter, options) => {
     const chunks = []
-    for await (const chunk of adapter.stream(options)) chunks.push(chunk)
+    const withPrompt = options.messages?.length ? options : { ...options, messages: [{ role: 'user', content: 'test' }] }
+    for await (const chunk of adapter.stream(withPrompt)) chunks.push(chunk)
     return chunks
   }
 
@@ -442,7 +405,7 @@ import { createAdapter } from '../lib/adapter.js'
     assert.equal(ends[1].block.type, 'text')
   }
 
-  const opts = { provider: 'trae', model: 'glm-5.3-flash', messages: [] }
+  const opts = { provider: 'trae', model: 'glm-5.3-flash', messages: [{ role: 'user', content: 'test' }] }
   const text = 'event:output\ndata:{"response":"ok"}'
   const done = 'event:done\ndata:{"finish_reason":"stop"}'
   const refusal = 'event:error\ndata:{"code":4011,"message":"private detail"}'
@@ -476,9 +439,17 @@ import { createAdapter } from '../lib/adapter.js'
     [[text, toolDone], 'incomplete-tool-call'],
     [[tool({ id: 'a', function_call: { arguments: '{}' } }), done], 'incomplete-tool-call'],
   ]) {
-    const chunks = await collect(adapterFor(frames), opts)
+    const diagnostics = []
+    const chunks = await collect(adapterFor(frames, { log: (line) => diagnostics.push(line) }), opts)
     assert.equal(chunks.at(-1).reason.failure.code, code)
     assert.equal(chunks.filter((c) => c.type === 'finish').length, 1)
+    if (code === 'empty') {
+      const failure = chunks.at(-1).reason.failure.message
+      assert.match(failure, /transport=agent-task status=200 content-type=text\/event-stream bytes=\d+ frames=1 events=done:1 output=false/)
+      assert.equal(diagnostics.length, 1)
+      assert.equal(diagnostics[0], `[stream] empty ${failure.match(/\[(.*)\]$/)?.[1]}`)
+      assert.doesNotMatch(failure, /tok|private detail/)
+    }
   }
   for (const reason of ['length', 'max_tokens', 'max-tokens']) {
     const chunks = await collect(adapterFor([first, `event:done\ndata:{"finish_reason":"${reason}"}`]), opts)
@@ -512,7 +483,7 @@ import { createAdapter } from '../lib/adapter.js'
     }
     assert.deepEqual(types.slice(-2), ['usage', 'finish'])
     assert.equal(attempts, 2)
-    assert.deepEqual(failures, [['cn:u', 'rate-limited']])
+    assert.deepEqual(failures, [['cn:u', 'rate-limited', 'glm-5.3-flash']])
     assert.deepEqual(exclusions, [['cn:u']])
     assert.deepEqual(ledger, [{ accountId: 'cn:v', accountName: 'a', usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } }])
   }
@@ -531,9 +502,9 @@ import { createAdapter } from '../lib/adapter.js'
   ]) {
     let sent = 0, asked = 0
     const adapter = adapterFor([], {
-      credentialIdOf: (row) => row.userId,
-      credentialOf: () => ({ ...credential, userId: ids[0] }),
-      nextCredential: () => ({ ...credential, userId: ids[++asked] }),
+      credentialIdOf: (row) => row.accountId,
+      credentialOf: () => ({ ...credential, accountId: ids[0] }),
+      nextCredential: () => ({ ...credential, accountId: ids[++asked] }),
       fetchImpl: async () => { sent++; return sseFetch([...prefix, refusal])() },
     })
     const chunks = await collect(adapter, opts)
@@ -592,7 +563,7 @@ import { createAdapter } from '../lib/adapter.js'
         return new Response(new ReadableStream({
           start(stream) { stream.enqueue(new TextEncoder().encode(`${text}\n\n`)) },
           cancel() { cancelled = true },
-        }))
+        }), { headers: { 'content-type': 'text/event-stream' } })
       },
     })
     for await (const chunk of adapter.stream(opts)) {
@@ -608,7 +579,6 @@ import { createAdapter } from '../lib/adapter.js'
 }
 //#endregion
 
-console.log('PASS: device-id selection (numeric entry wins), version-code binding, auth header pair,')
-console.log('      request shaping (array content, string parameters, function_call re-spelling),')
-console.log('      frame splitting across chunk and CRLF boundaries, refusal codes and retryability,')
+console.log('PASS: device-id selection (numeric entry wins), version-code binding, shared gateway headers,')
+console.log('      frame splitting across chunk and CRLF boundaries, task refusal codes and retryability,')
 console.log('      directory, bounded retries, accounting, stream termination, tool IDs, cancellation and timeout.')

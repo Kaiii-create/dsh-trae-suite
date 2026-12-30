@@ -1,6 +1,6 @@
 {
   "name": "dsh-trae-suite",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Trae CN models, account pool, daily check-in, text-to-image and usage for DeepSeek Harness, with in-app authorization. Self-contained.",
   "type": "module",
   "exports": {
@@ -42,10 +42,10 @@
     "url": "https://github.com/Kaiii-create/dsh-trae-suite/issues"
   },
   "scripts": {
-    "test": "node scripts/self-test.mjs && node scripts/route-test.mjs && node scripts/client-test.mjs && node scripts/provider-test.mjs && node scripts/features-test.mjs && node scripts/verify-fresh-install.mjs"
+    "test": "node scripts/self-test.mjs && node scripts/route-test.mjs && node scripts/client-test.mjs && node scripts/provider-test.mjs && node scripts/agent-task-test.mjs && node scripts/features-test.mjs && node scripts/verify-fresh-install.mjs"
   },
   "engines": {
-    "dsh": ">=0.3.0-rc.2 <0.4.0"
+    "dsh": ">=0.3.0-rc.2 <0.5.0"
   },
   "dsh": {
     "bundle": {

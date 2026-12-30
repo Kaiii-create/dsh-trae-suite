@@ -4,9 +4,9 @@
 
 | Range | Status |
 |---|---|
-| `>=0.3.0-rc.2 <0.4.0` | Declared range. API reference: Desktop `0.3.0-rc.2` (Windows). Other releases have not been individually verified. |
+| `>=0.3.0-rc.2 <0.5.0` | Declared range. API reference: Desktop `0.3.0-rc.2` and `0.4.0-rc.2` (Windows); both contract checks pass. |
 | `<0.3.0-rc.2` | Rejected at install. |
-| `>=0.4.0` | Rejected until re-tested — service names can change in a minor. |
+| `>=0.5.0` | Rejected until re-tested — service names can change in a minor. |
 
 The range is declared in `engines.dsh`, which alone decides compatibility
 (DSH peer-dependency ranges are ignored when it is present). On a runtime
@@ -70,6 +70,21 @@ CN credential file. A fallback identity may not be accepted by Trae.
 | Trae CN (Windows / macOS / Linux) | yes | no | the primary target |
 | TRAE SOLO CN | yes | no | same storage shape under its own app name |
 | International clients | no | no | not served |
+
+## Trae chat transport
+
+Chat uses `/api/agent/v3/create_agent_task`, matching the Trae CN 3.4.x
+client flow. The request body is AES-256-GCM sealed and accompanied by the
+task admission headers; the response is parsed as SSE (`thought`, `message`,
+`token_usage`, `turn_completion`, and `error`). The older
+`/api/agent/v3/llm_utils_chat` route is not the supported chat path for this
+client flow. Its `X-Device-Id` is the stable 15-digit ID derived from the
+authorized account's user ID, matching the tested client flow; do not substitute
+the local `icube-dc` identity used by other endpoints. `scripts/agent-task-test.mjs` verifies request decryption and the
+stream mapping offline; `scripts/verify-through-dsh.mjs` is a real, credit-using
+probe and is intentionally not part of `npm test`. DSH tool schemas are not yet
+forwarded into task requests; do not use the legacy live tool probe until that
+mapping is implemented and reviewed.
 
 ## Platforms
 

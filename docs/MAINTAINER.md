@@ -11,7 +11,7 @@ repository.
 - Repository: `https://github.com/Kaiii-create/dsh-trae-suite` (public).
 - Runtime: DSH plugin, ESM only, **no npm dependencies**. Node 22 and 24 are
   exercised in CI; the README's local runs used Node 24.
-- Declared DSH compatibility: `engines.dsh = ">=0.3.0-rc.2 <0.4.0"`. The range
+- Declared DSH compatibility: `engines.dsh = ">=0.3.0-rc.2 <0.5.0"`. The range
   decides install admission; anything outside it is refused with
   `incompatible-version`.
 - Entry points (`package.json` `exports` and `dsh` fields):
@@ -27,7 +27,7 @@ repository.
 | `lib/index.js` | Registers the `trae` LLM provider, web routes, the optional `trae_draw_image` tool; preference/catalog/stats wiring. |
 | `lib/client.js` | Settings UI (Accounts / Models / Automation / Usage) and the authorization dialog; talks to the plugin's own HTTP routes. |
 | `lib/flow.js` | Authorization lifecycle, link generation, callback handling, save/cancel. |
-| `lib/protocol.js`, `lib/protocol-solo.js` | Token claims, credential verification, authorization URL building, request body shaping, SSE frame decoding, tool-call folding, account-refusal classification. |
+| `lib/protocol.js`, `lib/protocol-solo.js`, `lib/agent-task.js` | Token claims, credential verification, authorization URL building, encrypted task request shaping, SSE frame decoding, tool-call folding, account-refusal classification. |
 | `lib/adapter.js` | DSH `llm` provider adapter (`createAdapter`); streaming and tool-call integration. |
 | `lib/directory.js` | Model directory fetch (`get_detail_param`) and row filtering/normalisation. |
 | `lib/catalog.js` | Model selection policy (defaults, user picks, collision handling). |
@@ -51,7 +51,7 @@ Offline (safe, mocked, run in CI):
 
 ```powershell
 npm test
-# self-test, route-test, client-test, provider-test, features-test,
+# self-test, route-test, client-test, provider-test, agent-task-test, features-test,
 # verify-fresh-install — all must pass
 ```
 
@@ -78,7 +78,7 @@ Live checks (network; the image one spends credits — do not run casually):
 ```powershell
 node scripts/verify-provider.mjs
 node scripts/verify-through-dsh.mjs
-node scripts/verify-tools.mjs
+# Do not run verify-tools.mjs until DSH tool schemas are mapped into task requests.
 node scripts/verify-usage-all.mjs
 node scripts/verify-image.mjs --go   # spends ~8.8 credits per image
 ```
@@ -187,7 +187,7 @@ until the contract and live checks pass and the range is widened).
 - The published file set comes from the `files` field in `package.json`; check
   `npm pack --dry-run` when adding a new top-level directory.
 - Breaking changes (DSH compatibility range bumps, changed Trae flows) are
-  checked manually with `npm test`, `test/dsh-contract.mjs` and the live checks
+   checked manually with `npm test`, `test/dsh-contract.mjs` and the live checks
   before tagging; a tag publish is immediate and has no pre-merge guard.
 - Anyone may open a PR or fork; only a maintainer merges to `main` and pushes
   tags. Only trusted collaborators should have write access to the repository.
