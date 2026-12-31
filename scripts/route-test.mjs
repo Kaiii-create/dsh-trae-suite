@@ -174,7 +174,10 @@ try {
     device: Promise.resolve({ machineId: 'test-machine', deviceId: 'test-device' }),
     origin: server.webServer.getOrigin(),
   })
-  const disposeRoutes = registerRoutes(server, flow, server.webServer.getOrigin)
+  // The Host's trusted authorities are read lazily, like `webStartup` is at
+  // runtime, so the test can add one after the routes are registered.
+  const trustedHosts = []
+  const disposeRoutes = registerRoutes(server, flow, server.webServer.getOrigin, () => trustedHosts)
   const receive = (uid) => flow.receive(callbackQuery(uid, flow.session.trace))
   const notifications = []
   flow.onSaved = async (saved) => {
@@ -237,6 +240,46 @@ try {
     }),
   )
   assert.equal(result.status, 403)
+  // 3b. An Origin declared with `--trusted-host` is the same page through a
+  //     reverse proxy and may drive the API; an undeclared one still cannot.
+  trustedHosts.push('192.168.31.9:13080', 'dsh.example.test', 'dsh.example.test:9443', 'only-port.example.test:9443')
+  for (const origin of [
+    'http://192.168.31.9:13080',
+    'https://dsh.example.test',
+    'https://dsh.example.test:9443',
+    'http://dsh.example.test:8080', // a port-less entry matches any port
+  ])
+    assert.equal(originAllowed(fakeRequest({ headers: { origin } }), flow.origin, trustedHosts), true)
+  for (const origin of [
+    'http://192.168.31.9:13081',
+    'https://only-port.example.test:9444',
+    'https://evil.example.test',
+    'http://192.168.31.9:13080.evil.example.test',
+  ])
+    assert.equal(originAllowed(fakeRequest({ headers: { origin } }), flow.origin, trustedHosts), false)
+  assert.equal(
+    originAllowed(fakeRequest({ headers: { origin: 'https://evil.example.test' } }), flow.origin, ['evil.example.test/path']),
+    false,
+    'a non-authority entry must not grant trust',
+  )
+  result = await invoke(
+    server,
+    '/plugins/dsh-trae-suite/status',
+    fakeRequest({
+      url: '/plugins/dsh-trae-suite/status',
+      headers: { origin: 'https://dsh.example.test' },
+    }),
+  )
+  assert.equal(result.status, 200, 'a declared trusted origin can call an API route')
+  result = await invoke(
+    server,
+    '/plugins/dsh-trae-suite/status',
+    fakeRequest({
+      url: '/plugins/dsh-trae-suite/status',
+      headers: { origin: 'https://evil.example.test', host: 'evil.example.test' },
+    }),
+  )
+  assert.equal(result.status, 403, 'an undeclared origin is refused even when Origin matches Host')
   for (const origin of ['http://localhost:65015', 'http://[::1]:65015'])
     assert.equal(originAllowed(fakeRequest({ headers: { origin } }), flow.origin), true)
   for (const origin of ['http://127.0.0.1:1234', 'http://localhost:1234', 'https://127.0.0.1:65015', 'null', ''])

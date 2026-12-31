@@ -22,6 +22,7 @@ The main service dependencies are:
 |---|---|
 | `llm` | registers the `trae` provider adapter (`ctx.inject(['llm'])`) |
 | `webServer` | mounts the authorization callback and the settings API routes |
+| `webStartup` (optional) | reads `trustedHosts` so the settings API accepts the same `--trusted-host` authorities DSH's own Host fence trusts; when absent the API stays loopback-origin only |
 | `tools` | registers `trae_draw_image` when the switch is on |
 | `workingDirectory` | resolves the session directory for saved images |
 | `attachments` (optional) | resolves image references for multimodal inputs |
