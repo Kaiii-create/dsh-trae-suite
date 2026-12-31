@@ -12,7 +12,7 @@ another plugin's code.
 
 | Feature | What it does |
 |---|---|
-| **Models** | Reuses the last valid directory during startup and refreshes it in the background. Streams text and reasoning through Trae's encrypted task API. DSH tool-schema forwarding is not yet verified. |
+| **Models** | Reuses the last valid directory during startup and refreshes it in the background. Streams text and reasoning through Trae's encrypted task API; DSH tool-call support is experimental and not yet verified end to end. |
 | **Model selection** | Defaults to up to 8 common models from the available directory. Select your own set in settings. If all selected IDs disappear, the common set is offered again. |
 | **Account pool** | Off by default. Automatic mode may switch only on specific account refusals before output or usage, up to 3 distinct accounts per adapter call. Manual mode never switches on failure. |
 | **Usage** | Per-account balances from Trae and local daily/lifetime token counts from completed calls that reported usage. |
@@ -98,6 +98,41 @@ DSH agent
 The task request follows Trae CN 3.4.x's AES-GCM envelope and admission headers.
 The older `llm_utils_chat` route is not used for chat.
 
+### Conversation history and screenshots
+
+DSH supplies the conversation for each call. The adapter keeps the latest user
+request intact, even when DSH appends time, workspace or skill snapshots after
+it. Each replaceable snapshot supersedes only its own source. Repeated human
+messages stay in order. When the combined system text and transcript exceed
+the plugin's estimated 24,000-token input budget, the adapter first shortens
+tool output and marks omissions. If the current request itself cannot fit, it
+reports a context error before submitting it.
+
+On vision models, the plugin uploads DSH image previews to Trae's ImageX
+storage and checks the result before sending the resource IDs in both
+`query` and `user_input.messages`. A failed upload stops the request.
+The adapter caches up to 64 confirmed IDs in memory for 30 minutes, scoped
+by account and DSH session. Tool steps and the next text follow-up can reuse
+the image. Reattach older screenshots when they matter. The plugin does not
+fetch arbitrary image URLs from message text.
+
+### Tools, MCP and skills
+
+The provider keeps DSH's execution loop intact; it does not try to execute tools
+inside the Trae adapter.
+
+| DSH feature | Compatibility | Wire behaviour |
+|---|---|---|
+| Native DSH tools | Experimental | The adapter sends schemas in `mcp_tool_list` and tool names in `mcp_tool_name`. DSH handles execution. End-to-end dispatch depends on the selected model. |
+| MCP server tools | Experimental; unverified | Tools registered by `dsh-mcp-client` (for example `mcp__server__tool`) use the same unverified path. The MCP client, not this provider, owns server/session execution. |
+| MCP resources | Supported through DSH resource tools | Resource listing/reading remains a separate DSH operation; resources are not converted into function tools or embedded blindly in every Trae request. |
+| Skills | Prompt/resource guidance, not function tools | A skill contributes instructions and/or discoverable resources. It must not be placed in `tools`; any callable operation exposed by a skill must be registered as a real DSH tool first. |
+
+Incomplete tool calls are rejected even when Trae says `finish_reason: stop`;
+dispatching a partial JSON argument would strand the DSH agent loop. The adapter
+accepts `tool_call`, `tool_calls`, `tool_call_delta` and `function_call` as
+candidate event spellings only; the reference client does not establish them.
+
 The directory (`/api/ide/v1/get_detail_param`) is read across every SOLO function
 group, because a model is only callable through the function that lists it. The
 rows are then filtered by the row's own signals (`usage`, `config_source`, a
@@ -133,8 +168,9 @@ Details — Trae clients, platforms, account kinds — are in
 
 - **Trae CN personal accounts only.** Enterprise tenants and other regions are
   refused instead of written.
-- **Image inputs** depend on the directory's multimodal flag and the Host's
-  attachment service. Text-to-image is a separate opt-in tool.
+- **Image inputs** need a vision-capable model and DSH attachments. A request
+  can carry up to five previews, each up to 1 MiB. Text-to-image is a separate
+  opt-in tool.
 - **The device identity matters.** The gateway binds a request to a device; the
   numeric `iCubeAuthInfo://icube-dc:` entry is the one it judges.
 - **One provider route.** This plugin and `dsh-connect-trae` both claim `trae`;
@@ -175,7 +211,7 @@ Live checks (these do use the network; image generation spends credit):
 ```powershell
 node scripts/verify-provider.mjs     # what the provider advertises
 node scripts/verify-through-dsh.mjs  # real adapter turn; not proof of Host routing
- # Tool-schema forwarding is not verified for create_agent_task; do not run the old probe.
+ # Live tool-schema probing is unverified and may spend credits; run only by explicit choice.
 node scripts/verify-usage-all.mjs    # balances + check-in state (read-only)
 node scripts/verify-image.mjs --go   # one real image (~8.8 credits)
 ```

@@ -83,9 +83,17 @@ client flow. Its `X-Device-Id` is the stable 15-digit ID derived from the
 authorized account's user ID, matching the tested client flow; do not substitute
 the local `icube-dc` identity used by other endpoints. `scripts/agent-task-test.mjs` verifies request decryption and the
 stream mapping offline; `scripts/verify-through-dsh.mjs` is a real, credit-using
-probe and is intentionally not part of `npm test`. DSH tool schemas are not yet
-forwarded into task requests; do not use the legacy live tool probe until that
-mapping is implemented and reviewed.
+probe and is intentionally not part of `npm test`. The adapter sends DSH
+tool schemas in `mcp_tool_list` and handles the conversation locally. It does
+not assume a mapping from DSH session IDs to server-side Trae history IDs.
+
+For image input, the CN personal account flow was checked with Trae CN
+3.4.46 and a synthetic chart on Doubao-Seed-2.1-Turbo. ImageX returns a
+resource ID after upload. The query carries `{type: "image", data: {image_id}}`
+and the message list carries `{type: "image", image_id}`. The plugin requires
+the content check to pass. Only the host's DSH attachment references are
+accepted for upload. If another model or route supplied previous images,
+the plugin does not upload them retroactively.
 
 ## Platforms
 

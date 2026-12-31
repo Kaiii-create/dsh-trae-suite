@@ -132,29 +132,40 @@ import { createAdapter } from '../lib/adapter.js'
   assert.equal(tools.toolCalls[0].arguments, '{"p":')
   assert.equal(tools.toolCalls[0].name, 'read')
 
-  // THE REAL TRAE SHAPE: `function_call`, not `function`, and later fragments
-  // carry `name: ""` / `id: ""` instead of omitting them. Copying these two
-  // frames is deliberate — reading only `function` gives an empty name, and
-  // treating "" as a value overwrites the name from the first fragment. Both
-  // leave the agent with a call it cannot map while the text looks fine.
-  const realShape = new StreamFolder()
-  const frame1 = realShape.fold('output', {
+  // Candidate envelope fixture only; the reference Trae client does not
+  // confirm that a generic SSE event may carry this body-level kind.
+  const wrapped = new StreamFolder()
+  wrapped.fold('message', {
+    type: 'tool_call',
+    tool_call: { id: 'wrapped-1', function_call: { name: 'read', arguments: '{}' } },
+  })
+  assert.equal(wrapped.toolCalls[0].name, 'read')
+  assert.equal(wrapped.incompleteToolCall, false)
+
+  // Candidate shape fixture only: not captured from a live Trae response.
+  // It exercises the incremental function_call case without asserting Trae's
+  // actual wire contract.
+  const candidateShape = new StreamFolder()
+  const frame1 = candidateShape.fold('output', {
     response: '',
     tool_calls: [
       { index: 0, id: 'call_f082675fb2b84645812977de', type: 'function', function_call: { name: 'get_weather', arguments: '{"' } },
     ],
   }).chunks
   assert.equal(frame1[0].tool_calls[0].function.name, 'get_weather')
-  const frame2 = realShape.fold('output', {
+  const frame2 = candidateShape.fold('output', {
     response: '',
     tool_calls: [
       { index: 0, id: '', type: 'function', function_call: { name: '', arguments: 'city":"上海"}' } },
     ],
   }).chunks
   // The name from frame 1 survives; the empty string in frame 2 is "absent".
-  assert.equal(realShape.toolCalls[0].name, 'get_weather')
-  assert.equal(realShape.toolCalls[0].id, 'call_f082675fb2b84645812977de')
-  assert.equal(realShape.toolCalls[0].arguments, '{"city":"上海"}')
+  assert.equal(candidateShape.toolCalls[0].name, 'get_weather')
+  assert.equal(candidateShape.toolCalls[0].id, 'call_f082675fb2b84645812977de')
+  assert.equal(candidateShape.toolCalls[0].arguments, '{"city":"上海"}')
+  assert.match(candidateShape.toolCallDiagnostic, /name=yes\(string@function_call\.name\)/)
+  assert.match(candidateShape.toolCallDiagnostic, /arg=string@function_call\.arguments,fragments=2/)
+  assert.match(candidateShape.toolCallDiagnostic, /keys=index,id,type,function_call/)
   // Only the first fragment carries a name, so the delta must not repeat one.
   assert.equal(frame2[0].tool_calls[0].function.name, undefined)
   assert.equal(frame2[0].tool_calls[0].index, 0)
@@ -167,6 +178,68 @@ import { createAdapter } from '../lib/adapter.js'
     assert.equal(parallel.toolCalls.length, 2)
     assert.equal(parallel.incompleteToolCall, false)
   }
+
+  // Trae task tool calls arrive as `tool_call` events wrapped in run_mcp, with
+  // argument pieces replaced whole-so-far or appended incrementally.
+  const taskTools = new StreamFolder([{ name: 'get_weather' }])
+  assert.deepEqual(taskTools.fold('tool_call', {
+    toolcall_id: 'call-weather',
+    tool_name: 'run_mcp',
+    arguments: { server_name: 'client', tool_name: 'get_weather', args: { city: '上' } },
+  }).chunks, [])
+  assert.deepEqual(taskTools.fold('tool_call', {
+    toolcall_id: 'call-weather',
+    arguments: { args: { city: '上海' } },
+  }).chunks, [])
+  const taskDone = taskTools.fold('turn_completion', { finish_reason: 'tool_calls' })
+  assert.equal(taskDone.done, true)
+  assert.equal(taskTools.toolCalls[0].id, 'call-weather')
+  assert.equal(taskTools.toolCalls[0].name, 'get_weather')
+  assert.equal(taskTools.toolCalls[0].arguments, '{"city":"上海"}')
+  assert.equal(taskTools.incompleteToolCall, false)
+  assert.equal(taskDone.chunks.find((chunk) => chunk.tool_calls).tool_calls[0].function.name, 'get_weather')
+
+  // A deferred tool executed through DeferExecuteTool unwraps to the same call.
+  const deferred = new StreamFolder([{ name: 'skill' }])
+  deferred.fold('tool_call', {
+    toolcall_id: 'call-skill',
+    tool_name: 'DeferExecuteTool',
+    arguments: { tool_name: 'skill', args: { name: 'dsh-doc' } },
+  })
+  const deferredDone = deferred.fold('turn_completion', { finish_reason: 'tool_calls' })
+  assert.equal(deferred.toolCalls[0].name, 'skill')
+  assert.equal(deferred.toolCalls[0].arguments, '{"name":"dsh-doc"}')
+  assert.equal(deferredDone.chunks.find((chunk) => chunk.tool_calls).tool_calls[0].function.name, 'skill')
+
+  // Trae's own discovery/cloud calls are not DSH tools.
+  const filtered = new StreamFolder([{ name: 'read' }])
+  filtered.fold('tool_call', { toolcall_id: 'search-1', tool_name: 'ToolSearch', arguments: { query: 'read' } })
+  filtered.fold('tool_call', { toolcall_id: 'cloud-1', tool_name: 'run_mcp', require_local_execution: false, arguments: {} })
+  filtered.fold('tool_call', { toolcall_id: 'child-1', tool_name: 'read', parent_agent_run_id: 'parent', arguments: {} })
+  assert.equal(filtered.fold('turn_completion', { finish_reason: 'stop' }).chunks.length, 0)
+  assert.equal(filtered.toolCalls.length, 0)
+
+  // Native JSON may arrive in fragments or as a snapshot of all bytes so far.
+  for (const tail of ['"a.txt"}', '{"path":"a.txt"}']) {
+    const streamed = new StreamFolder(['read'])
+    streamed.fold('tool_call', { toolcall_id: 'r', tool_name: 'read', arguments: '{"path":' })
+    streamed.fold('tool_call', { toolcall_id: 'r', arguments: tail })
+    const result = streamed.fold('turn_completion', { finish_reason: 'tool_calls' })
+    assert.equal(result.chunks[0].tool_calls[0].function.arguments, '{"path":"a.txt"}')
+    assert.equal(streamed.incompleteToolCall, false)
+  }
+
+  // The failure diagnostic exposes only field shape and fragment sizes, never
+  // the tool id or argument text itself.
+  const malformed = new StreamFolder()
+  malformed.fold('tool_call', {
+    id: 'private-id',
+    arguments: '{"private":"value"',
+    'customer-secret-991': 'opaque',
+  })
+  assert.match(malformed.toolCallDiagnostic, /name=no\(missing@-\)/)
+  assert.match(malformed.toolCallDiagnostic, /arg=string@arguments,fragments=1/)
+  assert.doesNotMatch(malformed.toolCallDiagnostic, /private-id|private|value|customer-secret-991/)
 }
 //#endregion
 
@@ -339,7 +412,7 @@ import { createAdapter } from '../lib/adapter.js'
     assert.equal(chunks.at(-1).reason.failure.code, 'empty')
   }
 
-  // HTTP failures keep the status but never echo a body.
+  // HTTP failures keep the status and expose only a short diagnostic reason.
   {
     const adapter = createAdapter({
       roster,
@@ -350,7 +423,63 @@ import { createAdapter } from '../lib/adapter.js'
     const chunks = await collect(adapter, { provider: 'trae', model: 'glm-5.3-flash', messages: [] })
     assert.equal(chunks.at(-1).reason.failure.code, 'http')
     assert.equal(chunks.at(-1).reason.failure.status, 500)
-    assert.doesNotMatch(JSON.stringify(chunks), /nope/)
+    assert.match(JSON.stringify(chunks), /nope/)
+  }
+
+  // An admission refusal (403) is retried on the SAME account once and then
+  // proceeds without rotating or surfacing an error.
+  {
+    let calls = 0
+    const adapter = createAdapter({
+      roster,
+      credentialOf: async () => credential,
+      identityOf: async () => identity,
+      admissionRetryDelayMs: 1,
+      fetchImpl: async () => (++calls === 1
+        ? new Response('{"code":"U002","message":"access_rejected (U002)"}', { status: 403 })
+        : sseFetch(['event:output\ndata:{"response":"ok"}', 'event:done\ndata:{"finish_reason":"stop"}'])()),
+      nextCredential: () => assert.fail('a 403 retry must not rotate'),
+    })
+    const chunks = await collect(adapter, { provider: 'trae', model: 'glm-5.3-flash', messages: [] })
+    assert.equal(calls, 2)
+    assert.equal(chunks.at(-1).reason.kind, 'stop')
+  }
+
+  // An account-level HTTP refusal (dead token, admission/risk or throttling)
+  // rotates to another account and is remembered; a request-level status stays
+  // a plain failure so one bad prompt cannot burn the whole pool.
+  for (const [status, outcome, rotations] of [
+    [401, 'credential-rejected', 1],
+    [403, undefined, 0],
+    [429, 'rate-limited', 1],
+    [400, undefined, 0],
+    [500, undefined, 0],
+  ]) {
+    let switches = 0
+    const failures = []
+    const adapter = createAdapter({
+      roster,
+      credentialOf: async () => credential,
+      identityOf: async () => identity,
+      fetchImpl: async () => new Response('{"code":1001,"message":"access_rejected (U002)"}', { status }),
+      nextCredential: async () => {
+        if (switches === 0) {
+          switches = 1
+          return { ...credential, userId: 'v' }
+        }
+        return undefined
+      },
+      rememberFailure: (...args) => failures.push(args),
+    })
+    const chunks = await collect(adapter, { provider: 'trae', model: 'glm-5.3-flash', messages: [] })
+    assert.equal(chunks.at(-1).reason.failure.code, 'http', `status ${status}`)
+    assert.equal(chunks.at(-1).reason.failure.status, status)
+    assert.equal(switches, rotations, `status ${status}`)
+    if (outcome === undefined) assert.deepEqual(failures, [])
+    else {
+      assert.deepEqual(failures[0], ['u', outcome, 'glm-5.3-flash'])
+      assert.equal(failures.length, 2)
+    }
   }
 
   // The adapter advertises every roster row, and none without a channel.
@@ -414,6 +543,8 @@ import { createAdapter } from '../lib/adapter.js'
   const first = tool({ id: 'a', index: 0, function_call: { name: 'read', arguments: '{' } })
   const second = tool({ index: 0, function_call: { arguments: '}' } })
   const toolDone = 'event:done\ndata:{"finish_reason":"tool_calls"}'
+  const nativeCall = (toolcall_id, tool_name, args) =>
+    `event:tool_call\ndata:${JSON.stringify({ toolcall_id, tool_name, arguments: args })}`
   const adapterFor = (frames, overrides) => createAdapter({
     roster,
     credentialOf: async () => credential,
@@ -451,13 +582,37 @@ import { createAdapter } from '../lib/adapter.js'
       assert.doesNotMatch(failure, /tok|private detail/)
     }
   }
+  // No dispatch on malformed direct or wrapped arguments, even in a mixed batch.
+  const partial = '{"path":"private-detail'
+  for (const frames of [
+    [nativeCall('a', 'read', partial), toolDone],
+    [nativeCall('a', 'run_mcp', { tool_name: 'read', args: partial }), done],
+    [nativeCall('a', 'read', {}), nativeCall('b', 'read', partial), toolDone],
+    [nativeCall('a', 'read', '{"path":"ok"}'), nativeCall('a', 'read', partial), done],
+    [nativeCall('a', 'DeferExecuteTool', { tool_name: 'read', args: '[]' }), done],
+  ]) {
+    const chunks = await collect(adapterFor(frames), opts)
+    assert.equal(chunks.at(-1).reason.failure.code, 'incomplete-tool-call')
+    assert.equal(chunks.some((chunk) => chunk.type === 'tool-call-delta'), false)
+    assert.doesNotMatch(JSON.stringify(chunks), /private-detail/)
+  }
   for (const reason of ['length', 'max_tokens', 'max-tokens']) {
     const chunks = await collect(adapterFor([first, `event:done\ndata:{"finish_reason":"${reason}"}`]), opts)
     assert.equal(chunks.at(-1).reason.kind, 'max-tokens')
   }
   {
+    // Synthetic candidate event: verify the adapter emits DSH deltas with the
+    // expected incremental name/argument fields. This does not prove Trae uses
+    // this upstream envelope.
     const chunks = await collect(adapterFor([first, second, toolDone]), opts)
-    assert.deepEqual(chunks.filter((c) => c.type === 'tool-call-delta').map((c) => c.id), ['a', 'a'])
+    const deltas = chunks.filter((chunk) => chunk.type === 'tool-call-delta')
+    assert.equal(deltas.length, 2)
+    assert.deepEqual(deltas[0], {
+      type: 'tool-call-delta', index: 0, id: 'a', name: 'read', argumentsDelta: '{',
+    })
+    assert.deepEqual(deltas[1], {
+      type: 'tool-call-delta', index: 0, id: 'a', argumentsDelta: '}',
+    })
     assert.equal(chunks.at(-1).reason.kind, 'tool-calls')
   }
 
